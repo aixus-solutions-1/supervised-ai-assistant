@@ -1,0 +1,35 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration, sourced from environment variables (or .env locally).
+
+    database_url is the owner/migration role — used only by scripts/migrate.py, never by
+    the running app. database_url_app and database_url_admin are the two restricted
+    runtime roles: app_user (team-facing chat surface, RLS-scoped to one team at a time)
+    and app_admin (instructor/coordinator surface, cross-team reads for review, gated
+    above by the app's own TOTP-authenticated admin login). See app/db.py for why two
+    roles instead of one, and migrations/0002_conversations.sql for the RLS policies that
+    give each role a different view of the same tables.
+    """
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str
+    database_url_app: str
+    database_url_admin: str
+    anthropic_api_key: str = ""
+    session_secret: str
+    pause_all: bool = False
+    disabled_actions: str = ""
+
+    @property
+    def disabled_actions_set(self) -> set[str]:
+        return {action.strip() for action in self.disabled_actions.split(",") if action.strip()}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

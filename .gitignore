@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Env / secrets — see COCKPIT-REVIEW.md for why these are named explicitly
+.env
+.env.*
+!.env.example
+client_secret.json
+secrets.toml
+
+# Railway CLI local link — never commit, run `railway link` fresh per machine
+.railway/
+
+# OS
+.DS_Store
