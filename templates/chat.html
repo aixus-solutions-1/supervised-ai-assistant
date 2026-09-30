@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Chat — {{ team_code }}{% endblock %}
+{% block content %}
+<div class="card">
+    <p class="disclosure">This is Claude, an AI, not a person. Your teacher can read what you write here.</p>
+    <h1>Team {{ team_code }}</h1>
+    <p>You're logged in. The chat itself lands in the next build step (M5).</p>
+    <form method="post" action="/logout"><button type="submit">Log out</button></form>
+</div>
+{% endblock %}

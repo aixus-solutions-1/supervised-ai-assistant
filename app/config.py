@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     database_url_admin: str
     anthropic_api_key: str = ""
     session_secret: str
+    totp_encryption_key: str
     pause_all: bool = False
     disabled_actions: str = ""
 

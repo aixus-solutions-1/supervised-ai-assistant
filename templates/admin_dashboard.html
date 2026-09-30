@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Admin — AIXUS Youth Assistant{% endblock %}
+{% block content %}
+<div class="card">
+    <h1>Welcome, {{ admin.username }}</h1>
+    <form method="post" action="/admin/logout"><button type="submit">Log out</button></form>
+</div>
+
+<div class="card">
+    <h2>New cohort</h2>
+    <form method="post" action="/admin/cohorts">
+        <label>Label <input type="text" name="label" required></label>
+        <label>Starts on <input type="date" name="starts_on" required></label>
+        <label>Ends on <input type="date" name="ends_on" required></label>
+        <button type="submit">Create cohort</button>
+    </form>
+</div>
+
+{% for cohort_id, label, starts_on, ends_on in cohorts %}
+<div class="card">
+    <h2>{{ label }} ({{ starts_on }} &ndash; {{ ends_on }})</h2>
+
+    <table>
+        <thead>
+            <tr><th>Team</th><th>Active</th><th>Consent</th><th>Spent / Cap</th><th></th></tr>
+        </thead>
+        <tbody>
+        {% for team_id, team_code, active, consent_confirmed, spent_cents, budget_cap_cents in teams_by_cohort[cohort_id | string] %}
+            <tr>
+                <td>{{ team_code }}</td>
+                <td>{{ "yes" if active else "no" }}</td>
+                <td>{{ "yes" if consent_confirmed else "no" }}</td>
+                <td>${{ "%.2f"|format(spent_cents / 100) }} / ${{ "%.2f"|format(budget_cap_cents / 100) }}</td>
+                <td>
+                    <form method="post" action="/admin/teams/{{ team_id }}/reset-pin" style="display:inline">
+                        <button type="submit">Reset PIN</button>
+                    </form>
+                    {% if not consent_confirmed %}
+                    <form method="post" action="/admin/teams/{{ team_id }}/confirm-consent" style="display:inline">
+                        <button type="submit">Confirm consent</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+
+    <form method="post" action="/admin/teams">
+        <input type="hidden" name="cohort_id" value="{{ cohort_id }}">
+        <button type="submit">+ New team</button>
+    </form>
+</div>
+{% endfor %}
+{% endblock %}

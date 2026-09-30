@@ -73,28 +73,50 @@ this list is checked off, even if the code is ready earlier.
       PIN reset, budget override) — call it explicitly at each one, not just "somewhere
       in the middleware"
 
-## M3 — Adult auth (instructor + coordinator)
+## M3 — Adult auth (instructor + coordinator) — done
 *Depends on: M1.*
 
-- [ ] Shared login: username + bcrypt password hash
-- [ ] TOTP enrollment flow (generate secret, show QR code, confirm code once)
-- [ ] Signed session cookie, short expiry
-- [ ] Login rate limiting + lockout (fail-closed on lockout logic errors)
-- [ ] Admin-route protection middleware
+- [x] Shared login: username + argon2 password hash (`app/auth.py`) — argon2id instead of
+      bcrypt, a stronger modern default, not a functional difference for this use case
+- [x] TOTP enrollment via a CLI script (`scripts/create_admin.py`), not a web endpoint —
+      app_admin only has SELECT on `admins` (migration 0001), so no code path in the running
+      app can create or reset an admin account; deliberately more ceremony for two people
+      total. TOTP secret encrypted at rest (Fernet, `TOTP_ENCRYPTION_KEY`) since it's a
+      reversible shared secret, not a hash — see `app/auth.py` module docstring
+- [x] Signed session cookie (`app/sessions.py`, itsdangerous), 4-hour expiry, separate salt
+      from the team cookie so one can never be replayed as the other
+- [x] Login rate limiting + lockout, persisted in `login_attempts` (not in-memory — survives
+      a Railway redeploy). Verified: 5 failed attempts → 401, 6th → 429
+- [x] Admin-route protection via `require_admin` FastAPI dependency (`app/dependencies.py`),
+      re-checks the admin still exists on every request, not just at cookie-issue time
 
-## M4 — Team identity (child-facing login)
+## M4 — Team identity (child-facing login) — done
 *Depends on: M1, M3 (admin panel needed to create teams).*
 
-- [ ] Admin action: create team — generate `team_code` (human-readable, collision-checked,
-      not a manually curated list of 4 names — this needs to scale per the growth decision)
-      + 4-digit PIN, hash PIN at rest
-- [ ] Team login: code + PIN, server-side resolution, one generic "invalid" message
-      regardless of which part was wrong, rate-limited with lockout
-- [ ] Team session cookie (separate from admin session)
-- [ ] Admin action: reset a team's PIN
-- [ ] `teams.consent_confirmed` boolean, set only by admin once the external roster/consent
-      process (outside this DB, per ADR-2) is done — **team login refuses to activate until
-      this is true.** *(Default proposed; redirect if you want consent tracked differently.)*
+- [x] Admin action: create team — `app/team_codes.py` generates WORD+2-digit codes
+      (e.g. `EMBER51`) with a DB collision check, not a fixed list of 4 names, per the
+      growth decision. 4-digit PIN, argon2-hashed, shown to the admin exactly once
+      (`templates/team_created.html`) — not recoverable after that, only resettable
+- [x] Team login: code + PIN, one generic failure message regardless of which part was
+      wrong or whether the code exists at all — includes a timing-attack guard (a dummy
+      hash comparison always runs, so a nonexistent code takes the same time to reject as
+      a wrong PIN on a real one)
+- [x] Team session cookie, separate name/salt from the admin cookie
+- [x] Admin action: reset a team's PIN (`POST /admin/teams/{id}/reset-pin`)
+- [x] `teams.consent_confirmed` boolean, admin-only to set (`POST
+      /admin/teams/{id}/confirm-consent`) — **verified team login is refused with the same
+      generic error until this is true**, even with the correct code and PIN
+
+Full flow verified end-to-end against a live local Postgres: admin login (TOTP) → create
+cohort → create team → login blocked pre-consent → confirm consent → team login succeeds →
+`/chat` renders with the disclosure banner → unauthenticated `/chat` and `/admin` both
+redirect to their login screens. 10/10 automated tests pass (5 RLS, 5 auth-primitive unit
+tests, `tests/test_auth.py` added alongside this work).
+
+One real bug caught and fixed before commit: migration 0004 originally granted only
+`SELECT, INSERT` on `login_attempts`, but the "clear failures on a successful login"
+cleanup needs `DELETE` — surfaced immediately as a permission error when actually
+exercising the login flow, not left latent.
 
 ## M5 — Core chat
 *Depends on: M2, M4. This is the actual product.*

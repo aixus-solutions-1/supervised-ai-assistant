@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Team credentials{% endblock %}
+{% block content %}
+<div class="card">
+    <h1>Save this now — it won't be shown again</h1>
+    <p>Team code: <strong>{{ team_code }}</strong></p>
+    <p>PIN: <strong>{{ pin }}</strong></p>
+    <p>The PIN is hashed at rest — if it's lost, use "Reset PIN" to issue a new one, don't
+       try to recover this one.</p>
+    <a href="/admin">Back to dashboard</a>
+</div>
+{% endblock %}
