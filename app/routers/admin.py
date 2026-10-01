@@ -99,8 +99,8 @@ async def admin_dashboard(request: Request, admin: CurrentAdmin = Depends(requir
         for cohort_id, *_ in cohorts:
             teams = await (
                 await conn.execute(
-                    "SELECT id, team_code, active, consent_confirmed, spent_cents, "
-                    "budget_cap_cents FROM teams WHERE cohort_id = %s ORDER BY team_code",
+                    "SELECT id, team_code, active, consent_confirmed, spent_micros, "
+                    "budget_cap_micros FROM teams WHERE cohort_id = %s ORDER BY team_code",
                     (cohort_id,),
                 )
             ).fetchall()

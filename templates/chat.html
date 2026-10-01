@@ -4,7 +4,83 @@
 <div class="card">
     <p class="disclosure">This is Claude, an AI, not a person. Your teacher can read what you write here.</p>
     <h1>Team {{ team_code }}</h1>
-    <p>You're logged in. The chat itself lands in the next build step (M5).</p>
+    <p class="budget">Tokens used today: <span id="tokens-used">{{ tokens_used }}</span> / {{ session_token_budget }}</p>
     <form method="post" action="/logout"><button type="submit">Log out</button></form>
 </div>
+
+{% if is_first_session %}
+<div class="card explainer">
+    <h2>Before you start</h2>
+    <ul>
+        <li>This assistant helps with two things: fixing bugs in your project and making your pitch better.</li>
+        <li>It's an AI, not a person — it can be wrong, so check its suggestions before you use them.</li>
+        <li>Your teacher can read everything you write here, same as the prompt log you'd hand in anyway.</li>
+        <li>Your team has a limited number of tokens for today — use them on your real questions.</li>
+        <li>If you ever feel unsafe or upset about anything, tell your teacher right away, not the AI.</li>
+    </ul>
+</div>
+{% endif %}
+
+<div class="card">
+    <div id="messages">
+        {% for role, content in messages %}
+        <div class="message {{ role }}"><strong>{{ "You" if role == "user" else "Assistant" }}:</strong> {{ content }}</div>
+        {% endfor %}
+    </div>
+
+    <form id="chat-form">
+        <label>Ask about your bug or your pitch
+            <input type="text" id="message-input" autocomplete="off" required autofocus>
+        </label>
+        <button type="submit">Send</button>
+    </form>
+</div>
+
+<script>
+const form = document.getElementById('chat-form');
+const input = document.getElementById('message-input');
+const messagesEl = document.getElementById('messages');
+const tokensUsedEl = document.getElementById('tokens-used');
+
+function appendMessage(role, text) {
+    const div = document.createElement('div');
+    div.className = 'message ' + role;
+    const label = document.createElement('strong');
+    label.textContent = (role === 'user' ? 'You' : 'Assistant') + ': ';
+    div.appendChild(label);
+    div.appendChild(document.createTextNode(text));
+    messagesEl.appendChild(div);
+    return div;
+}
+
+form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    appendMessage('user', text);
+    const assistantEl = appendMessage('assistant', '');
+
+    const resp = await fetch('/chat/send', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'message=' + encodeURIComponent(text),
+    });
+
+    if (!resp.ok) {
+        assistantEl.lastChild.textContent = await resp.text();
+        return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let fullText = '';
+    while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        fullText += decoder.decode(value, {stream: true});
+        assistantEl.lastChild.textContent = fullText;
+    }
+});
+</script>
 {% endblock %}

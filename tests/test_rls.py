@@ -140,6 +140,29 @@ def test_team_cannot_insert_message_for_another_team(two_teams):
         conn.close()
 
 
+def test_team_can_update_own_spend_but_not_other_columns(two_teams):
+    """app_user has a column-scoped UPDATE grant on teams (migration 0006) — it can
+    increment its own spent_micros (the chat flow does this after every message) but
+    must not be able to touch pin_hash, consent_confirmed, or budget_cap_micros, even on
+    its own row. A blanket UPDATE grant would let a compromised request rewrite its own
+    consent flag or budget cap.
+    """
+    conn = _app_user_conn()
+    try:
+        conn.execute(
+            "UPDATE teams SET spent_micros = spent_micros + 100 WHERE id = %s",
+            (two_teams["team_a_id"],),
+        )
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(
+                "UPDATE teams SET consent_confirmed = false WHERE id = %s",
+                (two_teams["team_a_id"],),
+            )
+    finally:
+        conn.close()
+
+
 def test_app_user_without_tenant_context_sees_nothing():
     """If set_config was never called (an app bug), app_user must see nothing, not
     everything — the fail-closed behavior current_setting(..., true) gives us when it

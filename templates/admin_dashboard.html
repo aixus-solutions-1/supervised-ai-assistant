@@ -25,12 +25,12 @@
             <tr><th>Team</th><th>Active</th><th>Consent</th><th>Spent / Cap</th><th></th></tr>
         </thead>
         <tbody>
-        {% for team_id, team_code, active, consent_confirmed, spent_cents, budget_cap_cents in teams_by_cohort[cohort_id | string] %}
+        {% for team_id, team_code, active, consent_confirmed, spent_micros, budget_cap_micros in teams_by_cohort[cohort_id | string] %}
             <tr>
                 <td>{{ team_code }}</td>
                 <td>{{ "yes" if active else "no" }}</td>
                 <td>{{ "yes" if consent_confirmed else "no" }}</td>
-                <td>${{ "%.2f"|format(spent_cents / 100) }} / ${{ "%.2f"|format(budget_cap_cents / 100) }}</td>
+                <td>${{ "%.4f"|format(spent_micros / 1000000) }} / ${{ "%.2f"|format(budget_cap_micros / 1000000) }}</td>
                 <td>
                     <form method="post" action="/admin/teams/{{ team_id }}/reset-pin" style="display:inline">
                         <button type="submit">Reset PIN</button>

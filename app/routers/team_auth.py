@@ -5,12 +5,11 @@ confirmed), matching the cockpit's magic-link hygiene (COCKPIT-REVIEW.md §2).
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.auth import hash_secret, verify_secret
 from app.db import unscoped_user_connection
-from app.dependencies import CurrentTeam, require_team
 from app.rate_limit import is_locked_out, record_attempt
 from app.sessions import TEAM_COOKIE_MAX_AGE, TEAM_COOKIE_NAME, create_team_cookie
 from app.templates import templates
@@ -78,10 +77,3 @@ async def team_logout():
     response = RedirectResponse(url="/login", status_code=303)
     response.delete_cookie(TEAM_COOKIE_NAME)
     return response
-
-
-@router.get("/chat", response_class=HTMLResponse)
-async def chat_placeholder(request: Request, team: CurrentTeam = Depends(require_team)):
-    # Real chat lands in M5 — this confirms the login -> session -> protected-route path
-    # works end to end before the Claude integration is built on top of it.
-    return templates.TemplateResponse(request, "chat.html", {"team_code": team.team_code})

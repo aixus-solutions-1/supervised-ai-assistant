@@ -118,18 +118,52 @@ One real bug caught and fixed before commit: migration 0004 originally granted o
 cleanup needs `DELETE` — surfaced immediately as a permission error when actually
 exercising the login flow, not left latent.
 
-## M5 — Core chat
+## M5 — Core chat — built, one thing still needs a real API key to confirm
 *Depends on: M2, M4. This is the actual product.*
 
-- [ ] Anthropic client, server-side only, Claude Sonnet 5
-- [ ] Conversation record per team per session (`session_label` = which Saturday)
-- [ ] Message send flow: persist user message → kill-switch + budget check → call Claude
-      → persist assistant message → return
-- [ ] Streaming response to the browser (SSE / htmx-compatible incremental render)
-- [ ] System prompt: scoped to pitch-writing/debugging help, age-appropriate, explicit
-      refusal boundaries for the classroom context. If Anthropic provides a child-safety
-      system prompt (asked about in the outreach email), layer this on top of it, not instead
-      of it
+- [x] Anthropic client (`app/claude_chat.py`), server-side only, Claude Sonnet 5 — lazily
+      constructed, so a blank `ANTHROPIC_API_KEY` doesn't break anything until a message is
+      actually sent
+- [x] Conversation record per team per session — `session_label` is today's ISO date,
+      found-or-created via `INSERT ... ON CONFLICT DO NOTHING` to resolve a create-race
+      safely (unique index added in migration 0005)
+- [x] Message send flow: kill-switch → budget check (session + cumulative safety cap) →
+      persist user message → call Claude → persist assistant message + token usage → update
+      `conversations.tokens_used` and `teams.spent_micros` → log to `usage_ledger`
+- [x] Streaming response to the browser — plain chunked `text/plain` over `fetch()` +
+      `ReadableStream`, read token-by-token on the client; no SSE library, no htmx, just the
+      browser's built-in `fetch`/`TextDecoder`
+- [x] System prompt (`app/system_prompt.py`): scoped to debugging + pitch-writing, states
+      plainly that the AI isn't a person and the teacher can read the conversation, has an
+      explicit redirect-to-a-trusted-adult instruction for crisis disclosures. Not yet
+      layered under an Anthropic-provided child-safety system prompt — still waiting on the
+      outreach email's answer
+- [x] Chat screen rewritten with real message history, a token-budget display, and the
+      persistent AI-disclosure banner (shipped with the first version of this screen, not
+      bolted on after)
+- [x] One-time "safe and responsible use" explainer, shown before a team's first-ever
+      message — satisfies the Anthropic guideline item that wasn't in the original task list
+      (see session-notes 2026-09-30 Anthropic-requirements correction)
+
+**What's verified vs. what still needs a real key.** No Anthropic API key is available in
+this environment, so the exact `client.messages.stream()` / `.text_stream` /
+`.get_final_message()` call shape in `app/claude_chat.py` has **not** been exercised
+against the real API — only against a fake client in tests. Everything *this app* controls
+has been verified for real, including through a full HTTP integration test
+(`tests/test_chat_flow.py`) against the live local database with the Claude call faked:
+budget-exhausted and cumulative-safety-cap paths correctly block before any Claude call,
+the kill switch returns 503 and blocks the send, and a successful exchange persists both
+messages, updates `conversations.tokens_used` and `teams.spent_micros` by the exact
+expected amounts, and writes a `usage_ledger` row. 18/18 automated tests pass. **Before
+this touches a real student, run one real exchange against a real (throwaway) key** to
+confirm the SDK call shape itself — a 5-minute check, not a rebuild, if something's off.
+
+One real bug caught and fixed before commit: migration 0001 gave `app_user` only `SELECT`
+on `teams` (by design, so it can't rewrite its own PIN or consent flag) — but the chat flow
+needs to increment its own `spent_micros` after every message. Fixed with a **column-scoped**
+grant (migration 0006: `GRANT UPDATE (spent_micros) ON teams TO app_user`), not a blanket
+one, and locked in with a test that confirms `app_user` still cannot touch
+`consent_confirmed` or any other column on its own row.
 - [ ] Chat screen (Jinja2 + minimal JS): message history, input box, and the **persistent
       on-screen disclosure banner** ("This is Claude, an AI, not a person. Your teacher can
       read this.") — non-negotiable per the compliance map, ships with the first version of
