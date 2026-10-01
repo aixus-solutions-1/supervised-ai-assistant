@@ -106,10 +106,21 @@ async def admin_dashboard(request: Request, admin: CurrentAdmin = Depends(requir
             ).fetchall()
             teams_by_cohort[str(cohort_id)] = teams
 
+        (unacknowledged_count,) = await (
+            await conn.execute(
+                "SELECT count(*) FROM safety_escalations WHERE acknowledged_at IS NULL"
+            )
+        ).fetchone()
+
     return templates.TemplateResponse(
         request,
         "admin_dashboard.html",
-        {"admin": admin, "cohorts": cohorts, "teams_by_cohort": teams_by_cohort},
+        {
+            "admin": admin,
+            "cohorts": cohorts,
+            "teams_by_cohort": teams_by_cohort,
+            "unacknowledged_count": unacknowledged_count,
+        },
     )
 
 
@@ -177,3 +188,132 @@ async def confirm_consent(team_id: str, admin: CurrentAdmin = Depends(require_ad
     async with admin_connection() as conn:
         await conn.execute("UPDATE teams SET consent_confirmed = true WHERE id = %s", (team_id,))
     return RedirectResponse(url="/admin", status_code=303)
+
+
+REVIEW_PAGE_SIZE = 20
+
+
+@router.get("/review", response_class=HTMLResponse)
+async def review_list(request: Request, page: int = 1, admin: CurrentAdmin = Depends(require_admin)):
+    page = max(page, 1)
+    offset = (page - 1) * REVIEW_PAGE_SIZE
+
+    async with admin_connection() as conn:
+        (total,) = await (await conn.execute("SELECT count(*) FROM conversations")).fetchone()
+
+        conversations = await (
+            await conn.execute(
+                """
+                SELECT c.id, co.label, t.team_code, c.session_label, c.started_at, c.tokens_used,
+                       (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count,
+                       (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id
+                            AND m.moderation_flag) AS flagged_count
+                FROM conversations c
+                JOIN cohorts co ON co.id = c.cohort_id
+                JOIN teams t ON t.id = c.team_id
+                ORDER BY c.started_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                (REVIEW_PAGE_SIZE, offset),
+            )
+        ).fetchall()
+
+    total_pages = max((total + REVIEW_PAGE_SIZE - 1) // REVIEW_PAGE_SIZE, 1)
+
+    return templates.TemplateResponse(
+        request,
+        "admin_review.html",
+        {
+            "admin": admin,
+            "conversations": conversations,
+            "page": page,
+            "total_pages": total_pages,
+        },
+    )
+
+
+@router.get("/review/{conversation_id}", response_class=HTMLResponse)
+async def review_transcript(
+    request: Request, conversation_id: str, admin: CurrentAdmin = Depends(require_admin)
+):
+    async with admin_connection() as conn:
+        header = await (
+            await conn.execute(
+                """
+                SELECT co.label, t.team_code, c.session_label, c.started_at
+                FROM conversations c
+                JOIN cohorts co ON co.id = c.cohort_id
+                JOIN teams t ON t.id = c.team_id
+                WHERE c.id = %s
+                """,
+                (conversation_id,),
+            )
+        ).fetchone()
+
+        if header is None:
+            return RedirectResponse(url="/admin/review", status_code=303)
+
+        messages = await (
+            await conn.execute(
+                "SELECT role, content, coaching_tip, coaching_example_rewrite, "
+                "moderation_flag, moderation_category, created_at FROM messages "
+                "WHERE conversation_id = %s ORDER BY created_at",
+                (conversation_id,),
+            )
+        ).fetchall()
+
+        # Every transcript view is logged — this access is a privileged cross-team read,
+        # not a routine one, per the access-logging pattern in COCKPIT-REVIEW.md §4.
+        await conn.execute(
+            "INSERT INTO instructor_access_log (admin_id, conversation_id) VALUES (%s, %s)",
+            (admin.admin_id, conversation_id),
+        )
+
+    cohort_label, team_code, session_label, started_at = header
+
+    return templates.TemplateResponse(
+        request,
+        "admin_transcript.html",
+        {
+            "admin": admin,
+            "cohort_label": cohort_label,
+            "team_code": team_code,
+            "session_label": session_label,
+            "started_at": started_at,
+            "messages": messages,
+        },
+    )
+
+
+@router.get("/escalations", response_class=HTMLResponse)
+async def escalations_inbox(request: Request, admin: CurrentAdmin = Depends(require_admin)):
+    async with admin_connection() as conn:
+        escalations = await (
+            await conn.execute(
+                """
+                SELECT se.id, se.category, se.created_at, se.acknowledged_by, se.acknowledged_at,
+                       t.team_code, co.label, m.content, m.conversation_id
+                FROM safety_escalations se
+                JOIN teams t ON t.id = se.team_id
+                JOIN cohorts co ON co.id = se.cohort_id
+                JOIN messages m ON m.id = se.message_id
+                ORDER BY (se.acknowledged_at IS NULL) DESC, se.created_at DESC
+                """
+            )
+        ).fetchall()
+
+    return templates.TemplateResponse(
+        request, "admin_escalations.html", {"admin": admin, "escalations": escalations}
+    )
+
+
+@router.post("/escalations/{escalation_id}/acknowledge")
+async def acknowledge_escalation(escalation_id: str, admin: CurrentAdmin = Depends(require_admin)):
+    assert_action_allowed("acknowledge_escalation")
+    async with admin_connection() as conn:
+        await conn.execute(
+            "UPDATE safety_escalations SET acknowledged_by = %s, acknowledged_at = now() "
+            "WHERE id = %s",
+            (admin.admin_id, escalation_id),
+        )
+    return RedirectResponse(url="/admin/escalations", status_code=303)

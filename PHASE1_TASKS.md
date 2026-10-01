@@ -218,8 +218,8 @@ one, and locked in with a test that confirms `app_user` still cannot touch
       but a crisis disclosure that only reaches a server log nobody is watching is not an
       acceptable state to launch in. **This must be wired to a real channel before any real
       student uses the system.**
-- [ ] Escalation acknowledgment flow, logged (who saw it, when) — table (`acknowledged_by`/
-      `acknowledged_at` on `safety_escalations`) exists, no admin UI yet (M8 territory)
+- [x] Escalation acknowledgment flow, logged (who saw it, when) — built in M8
+      (`POST /admin/escalations/{id}/acknowledge`)
 
 **Architecture change this forced on M5**: the chat reply is no longer token-streamed to
 the browser. A reply has to pass the safety postcheck before a student can see it, so
@@ -238,13 +238,33 @@ postcheck flag (confirms the student sees a generic message while the real flagg
 and an escalation row are still recorded). As with M5, the exact Haiku JSON-response
 parsing has not been exercised against the real API — only against fake clients.
 
-## M8 — Instructor review surface
+## M8 — Instructor review surface — done
 *Depends on: M1, M3, M5.*
 
-- [ ] Admin route: conversations listed by cohort → team → session (paginated, not a fixed
-      grid — per the growth decision, this can't assume a small fixed team count)
-- [ ] Transcript view page; every view writes a row to `instructor_access_log`
-- [ ] Safety-escalation inbox, separate from routine transcript browsing
+- [x] Admin route (`GET /admin/review`): conversations listed across cohort → team →
+      session, paginated (20/page, `?page=`) rather than a fixed grid — per the growth
+      decision, this doesn't assume a small fixed team count. Shows message count and
+      flagged-message count per conversation so a reviewer can triage before opening one.
+- [x] Transcript view (`GET /admin/review/{conversation_id}`): full message history
+      including coaching tips shown and moderation flags, and **every view writes a row to
+      `instructor_access_log`** in the same request — this is a privileged cross-team read
+      and is logged as one, per COCKPIT-REVIEW.md §4's access-logging pattern.
+- [x] Safety-escalation inbox (`GET /admin/escalations`), separate from routine transcript
+      browsing — unacknowledged escalations sort first, each links straight to its full
+      transcript. Dashboard shows an unacknowledged count so it's visible without a click.
+- [x] Escalation acknowledgment (`POST /admin/escalations/{id}/acknowledge`) — closes the
+      M7 loose end (`acknowledged_by`/`acknowledged_at` now actually get set).
+
+4 new integration tests (33/33 total pass): the transcript list surfaces a known
+conversation, viewing a transcript shows messages *and* coaching tips *and* flagged
+content *and* writes exactly one access-log row, the escalations inbox lists and
+acknowledges correctly, and the dashboard badge reflects the real unacknowledged count.
+
+**Still not wired to anything real:** this surface is where a human would *see* an
+escalation if they went looking, but M7's notification gap (`app/notifications.py` only
+logs) means nobody is actually prompted to go looking. M8 makes escalations visible;
+it doesn't make them noticed. That gap is still the thing to close before real students
+use this.
 
 ## M9 — Retention & deletion
 *Depends on: M1.*

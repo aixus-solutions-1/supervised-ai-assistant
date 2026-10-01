@@ -3,6 +3,11 @@
 {% block content %}
 <div class="card">
     <h1>Welcome, {{ admin.username }}</h1>
+    <p>
+        <a href="/admin/review">Review transcripts</a>
+        &nbsp;|&nbsp;
+        <a href="/admin/escalations">Safety escalations{% if unacknowledged_count %} <strong>({{ unacknowledged_count }} unacknowledged)</strong>{% endif %}</a>
+    </p>
     <form method="post" action="/admin/logout"><button type="submit">Log out</button></form>
 </div>
 

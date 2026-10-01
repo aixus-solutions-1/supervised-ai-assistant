@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Safety escalations{% endblock %}
+{% block content %}
+<div class="card">
+    <h1>Safety escalations</h1>
+    <p><a href="/admin">&larr; Back to dashboard</a></p>
+</div>
+
+{% for esc_id, category, created_at, acknowledged_by, acknowledged_at, team_code, cohort_label, content, conversation_id in escalations %}
+<div class="card escalation{% if not acknowledged_at %} unacknowledged{% endif %}">
+    <p>
+        <strong>{{ category }}</strong> — {{ team_code }} ({{ cohort_label }}) —
+        {{ created_at.strftime("%Y-%m-%d %H:%M") }}
+    </p>
+    <p class="message">{{ content }}</p>
+    <p>
+        <a href="/admin/review/{{ conversation_id }}">View full transcript</a>
+        {% if acknowledged_at %}
+        &nbsp;—&nbsp;acknowledged {{ acknowledged_at.strftime("%Y-%m-%d %H:%M") }}
+        {% else %}
+        <form method="post" action="/admin/escalations/{{ esc_id }}/acknowledge" style="display:inline">
+            <button type="submit">Acknowledge</button>
+        </form>
+        {% endif %}
+    </p>
+</div>
+{% else %}
+<div class="card"><p>No escalations recorded.</p></div>
+{% endfor %}
+{% endblock %}

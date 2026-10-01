@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Transcript — {{ team_code }}{% endblock %}
+{% block content %}
+<div class="card">
+    <h1>{{ team_code }} — {{ cohort_label }}</h1>
+    <p>Session: {{ session_label }} (started {{ started_at.strftime("%Y-%m-%d %H:%M") }})</p>
+    <p><a href="/admin/review">&larr; Back to all transcripts</a></p>
+    <p class="budget">This view was just logged to the instructor access log.</p>
+</div>
+
+<div class="card">
+    {% for role, content, coaching_tip, coaching_example_rewrite, moderation_flag, moderation_category, created_at in messages %}
+    <div class="message {{ role }}{% if moderation_flag %} flagged{% endif %}">
+        <strong>{{ "Student" if role == "user" else "Assistant" }}:</strong> {{ content }}
+        {% if moderation_flag %}<span class="flag-badge">FLAGGED: {{ moderation_category }}</span>{% endif %}
+    </div>
+    {% if coaching_tip %}
+    <div class="coaching-tip">
+        <strong>Coaching tip shown:</strong> {{ coaching_tip }}
+        {% if coaching_example_rewrite %}<br>Example given: <em>{{ coaching_example_rewrite }}</em>{% endif %}
+    </div>
+    {% endif %}
+    {% else %}
+    <p>No messages in this conversation yet.</p>
+    {% endfor %}
+</div>
+{% endblock %}

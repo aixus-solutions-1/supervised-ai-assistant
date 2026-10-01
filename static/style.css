@@ -88,3 +88,28 @@ button {
     margin: 0.25rem 0 0.75rem;
     font-size: 0.9rem;
 }
+
+.message.flagged {
+    background: #fdeaea;
+}
+
+.flag-badge {
+    display: inline-block;
+    margin-left: 0.5rem;
+    padding: 0.1rem 0.5rem;
+    background: var(--error);
+    color: white;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.escalation.unacknowledged {
+    border-color: var(--error);
+    border-width: 2px;
+}
+
+.escalation .message {
+    white-space: pre-wrap;
+    font-style: italic;
+}
