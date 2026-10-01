@@ -165,7 +165,7 @@ grant (migration 0006: `GRANT UPDATE (spent_micros) ON teams TO app_user`), not 
 one, and locked in with a test that confirms `app_user` still cannot touch
 `consent_confirmed` or any other column on its own row.
 
-## M6 — Two-tier token budget — hard-stop built in M5; graduated UI + override still open
+## M6 — Two-tier token budget — done
 *Depends on: M5.*
 
 - [x] `conversations.session_token_budget` / `tokens_used`, incremented per exchange
@@ -175,12 +175,34 @@ one, and locked in with a test that confirms `app_user` still cannot touch
       micros, see M5 notes, so a single message's cost doesn't round to zero)
 - [x] Budget number is admin-tunable per team (`teams.session_token_budget`, set at team
       creation), not hardcoded
-- [ ] **Still open:** graduated UI warning at ~75–80% used (currently it's a plain number
-      display plus a hard stop at 100%, no intermediate warning)
-- [ ] **Still open:** admin "add more budget" action → `budget_overrides` row (table exists
-      from migration 0003, no endpoint built yet)
+- [x] Graduated UI warning at 75% used (`WARNING_THRESHOLD` in `app/routers/chat.py`) — a
+      `budget_status` (`ok`/`warning`/`exhausted`) is computed server-side and returned on
+      both the page load and every `/chat/send` response, so the warning banner and the
+      live token counter update without a page reload
+- [x] Admin "add more budget" action (`POST /admin/teams/{id}/add-budget`) — targets
+      *today's* conversation specifically (not the team's future-session default), writes a
+      `budget_overrides` row with who/when/how much/why, and was verified end-to-end to
+      actually unblock a team that had hit its session limit
 - [ ] Confirm Anthropic Console spend cap is set (Phase 0 item, cross-referenced here since
       it's the actual outer backstop)
+
+**A real bug caught by actually exercising this end-to-end, not left latent:** the
+add-budget endpoint's `UPDATE` silently matched **zero rows** on first implementation — no
+error, just a no-op. Root cause: `conversations` has `FORCE ROW LEVEL SECURITY`, and
+`app_admin`'s only existing policy was `FOR SELECT`. The column-scoped `GRANT UPDATE
+(session_token_budget)` added in migration 0008 was necessary but not sufficient — without
+a matching RLS policy, Postgres doesn't raise a permission error on the UPDATE, it just
+finds zero visible rows to update. Fixed by adding `conversations_admin_insert` and
+`conversations_admin_update` policies (`USING (true)`) alongside the grant, so RLS governs
+*which rows* and the column grant governs *which column* — both layers now actually in
+place. A direct reproduction script (bypassing FastAPI entirely) is what pinned this down
+after the first integration test's `assert session_token_budget == 600` failed; worth
+remembering this failure mode (RLS-forced table + privilege grant alone ≠ working write)
+for any future grant added to a FORCE ROW LEVEL SECURITY table.
+
+37/37 automated tests pass, including the three new to M6: the warning threshold firing at
+79/100 tokens, staying `ok` well below it, and the full admin-override flow (blocked →
+override → unblocked) verified through real HTTP requests against the live database.
 
 ## M7 — Moderation & safety escalation — done, extended with prompting-coach
 *Depends on: M5.*

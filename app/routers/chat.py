@@ -12,12 +12,11 @@ actually costs, not just the visible half of it.
 
 from __future__ import annotations
 
-import datetime
-
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.claude_chat import get_reply
+from app.conversations import get_or_create_conversation
 from app.db import tenant_connection
 from app.dependencies import CurrentTeam, require_team
 from app.killswitch import assert_action_allowed
@@ -34,50 +33,23 @@ BUDGET_EXHAUSTED_MESSAGE = (
 SAFETY_CAP_MESSAGE = "This program has reached its usage limit for now. Ask your instructor for help."
 BLOCKED_REPLY_MESSAGE = "Let's try that question a different way — ask your instructor if you'd like help."
 
+# Graduated budget warning — a plain number display plus a hard stop at 100% doesn't give
+# a team any notice before they're cut off mid-task. Below this, the UI shows nothing extra.
+WARNING_THRESHOLD = 0.75
 
-async def _get_or_create_conversation(conn, cohort_id: str, team_id: str):
-    today = datetime.date.today().isoformat()
 
-    row = await (
-        await conn.execute(
-            "SELECT id, session_token_budget, tokens_used FROM conversations "
-            "WHERE cohort_id = %s AND team_id = %s AND session_label = %s",
-            (cohort_id, team_id, today),
-        )
-    ).fetchone()
-    if row is not None:
-        return row
-
-    team_row = await (
-        await conn.execute("SELECT session_token_budget FROM teams WHERE id = %s", (team_id,))
-    ).fetchone()
-    default_budget = team_row[0]
-
-    inserted = await (
-        await conn.execute(
-            "INSERT INTO conversations (cohort_id, team_id, session_label, session_token_budget) "
-            "VALUES (%s, %s, %s, %s) "
-            "ON CONFLICT (cohort_id, team_id, session_label) DO NOTHING "
-            "RETURNING id, session_token_budget, tokens_used",
-            (cohort_id, team_id, today, default_budget),
-        )
-    ).fetchone()
-    if inserted is not None:
-        return inserted
-
-    return await (
-        await conn.execute(
-            "SELECT id, session_token_budget, tokens_used FROM conversations "
-            "WHERE cohort_id = %s AND team_id = %s AND session_label = %s",
-            (cohort_id, team_id, today),
-        )
-    ).fetchone()
+def _budget_status(tokens_used: int, session_token_budget: int) -> str:
+    if session_token_budget <= 0 or tokens_used >= session_token_budget:
+        return "exhausted"
+    if tokens_used / session_token_budget >= WARNING_THRESHOLD:
+        return "warning"
+    return "ok"
 
 
 @router.get("/chat", response_class=HTMLResponse)
 async def chat_page(request: Request, team: CurrentTeam = Depends(require_team)):
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
-        conv_id, session_token_budget, tokens_used = await _get_or_create_conversation(
+        conv_id, session_token_budget, tokens_used = await get_or_create_conversation(
             conn, team.cohort_id, team.team_id
         )
 
@@ -105,6 +77,7 @@ async def chat_page(request: Request, team: CurrentTeam = Depends(require_team))
             "messages": messages,
             "tokens_used": tokens_used,
             "session_token_budget": session_token_budget,
+            "budget_status": _budget_status(tokens_used, session_token_budget),
             "is_first_session": any_other_conversation is None,
         },
     )
@@ -119,7 +92,7 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         return {"reply": "", "coaching_tip": None, "example_rewrite": None, "blocked": False}
 
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
-        conv_id, session_token_budget, tokens_used = await _get_or_create_conversation(
+        conv_id, session_token_budget, tokens_used = await get_or_create_conversation(
             conn, team.cohort_id, team.team_id
         )
         spent_micros, budget_cap_micros = await (
@@ -131,12 +104,28 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
 
         if spent_micros >= budget_cap_micros:
             return JSONResponse(
-                {"reply": SAFETY_CAP_MESSAGE, "coaching_tip": None, "example_rewrite": None, "blocked": True},
+                {
+                    "reply": SAFETY_CAP_MESSAGE,
+                    "coaching_tip": None,
+                    "example_rewrite": None,
+                    "blocked": True,
+                    "tokens_used": tokens_used,
+                    "session_token_budget": session_token_budget,
+                    "budget_status": "exhausted",
+                },
                 status_code=429,
             )
         if tokens_used >= session_token_budget:
             return JSONResponse(
-                {"reply": BUDGET_EXHAUSTED_MESSAGE, "coaching_tip": None, "example_rewrite": None, "blocked": True},
+                {
+                    "reply": BUDGET_EXHAUSTED_MESSAGE,
+                    "coaching_tip": None,
+                    "example_rewrite": None,
+                    "blocked": True,
+                    "tokens_used": tokens_used,
+                    "session_token_budget": session_token_budget,
+                    "budget_status": "exhausted",
+                },
                 status_code=429,
             )
 
@@ -251,9 +240,14 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
             (team.cohort_id, team.team_id, assistant_msg_id, total_cost),
         )
 
+    updated_tokens_used = tokens_used + precheck_tokens + total_tokens
+
     return {
         "reply": displayed_text,
         "coaching_tip": precheck.coaching_tip,
         "example_rewrite": precheck.example_rewrite,
         "blocked": postcheck.flagged,
+        "tokens_used": updated_tokens_used,
+        "session_token_budget": session_token_budget,
+        "budget_status": _budget_status(updated_tokens_used, session_token_budget),
     }

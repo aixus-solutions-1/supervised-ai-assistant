@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.auth import hash_secret, verify_secret, verify_totp_code
+from app.conversations import get_or_create_conversation
 from app.db import admin_connection
 from app.dependencies import CurrentAdmin, require_admin
 from app.killswitch import assert_action_allowed
@@ -187,6 +188,42 @@ async def confirm_consent(team_id: str, admin: CurrentAdmin = Depends(require_ad
     assert_action_allowed("confirm_consent")
     async with admin_connection() as conn:
         await conn.execute("UPDATE teams SET consent_confirmed = true WHERE id = %s", (team_id,))
+    return RedirectResponse(url="/admin", status_code=303)
+
+
+@router.post("/teams/{team_id}/add-budget")
+async def add_budget(
+    team_id: str,
+    tokens: int = Form(...),
+    reason: str = Form(""),
+    admin: CurrentAdmin = Depends(require_admin),
+):
+    assert_action_allowed("add_budget")
+    if tokens <= 0:
+        return RedirectResponse(url="/admin", status_code=303)
+
+    async with admin_connection() as conn:
+        team_row = await (
+            await conn.execute("SELECT cohort_id FROM teams WHERE id = %s", (team_id,))
+        ).fetchone()
+        if team_row is None:
+            return RedirectResponse(url="/admin", status_code=303)
+        cohort_id = team_row[0]
+
+        # Targets *today's* session, not the team's future-session default — an instructor
+        # granting a top-up mid-session shouldn't silently change every session after it.
+        conv_id, _, _ = await get_or_create_conversation(conn, cohort_id, team_id)
+
+        await conn.execute(
+            "UPDATE conversations SET session_token_budget = session_token_budget + %s WHERE id = %s",
+            (tokens, conv_id),
+        )
+        await conn.execute(
+            "INSERT INTO budget_overrides (cohort_id, team_id, conversation_id, admin_id, "
+            "tokens_added, reason) VALUES (%s, %s, %s, %s, %s, %s)",
+            (cohort_id, team_id, conv_id, admin.admin_id, tokens, reason.strip() or None),
+        )
+
     return RedirectResponse(url="/admin", status_code=303)
 
 

@@ -190,3 +190,25 @@ def test_admin_can_read_across_teams(two_teams):
         assert len(rows) == 2, "app_admin could not read across teams — review surface would break"
     finally:
         conn.close()
+
+
+def test_admin_can_grant_budget_but_not_touch_tokens_used(two_teams):
+    """app_admin has a column-scoped UPDATE grant on conversations (migration 0008) for
+    the "add budget" action — it can raise session_token_budget but must not be able to
+    touch tokens_used, which must only ever reflect real student-side consumption tracked
+    by app_user. A blanket UPDATE grant would let an admin action corrupt usage records.
+    """
+    conn = psycopg.connect(os.environ["DATABASE_URL_ADMIN"])
+    try:
+        conn.execute(
+            "UPDATE conversations SET session_token_budget = session_token_budget + 500 WHERE id = %s",
+            (two_teams["conv_a_id"],),
+        )
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(
+                "UPDATE conversations SET tokens_used = 0 WHERE id = %s",
+                (two_teams["conv_a_id"],),
+            )
+    finally:
+        conn.close()

@@ -80,6 +80,14 @@ button {
     color: #555;
 }
 
+.budget-warning {
+    background: #fff3cd;
+    color: #664d03;
+    padding: 0.4rem 0.75rem;
+    border-radius: 6px;
+    font-size: 0.9rem;
+}
+
 .coaching-tip {
     background: #eaf4ea;
     color: #2e5c2e;

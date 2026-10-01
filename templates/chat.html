@@ -4,7 +4,10 @@
 <div class="card">
     <p class="disclosure">This is Claude, an AI, not a person. Your teacher can read what you write here.</p>
     <h1>Team {{ team_code }}</h1>
-    <p class="budget">Tokens used today: <span id="tokens-used">{{ tokens_used }}</span> / {{ session_token_budget }}</p>
+    <p class="budget">Tokens used today: <span id="tokens-used">{{ tokens_used }}</span> / <span id="session-budget">{{ session_token_budget }}</span></p>
+    <p id="budget-warning" class="budget-warning" style="display: {{ 'block' if budget_status == 'warning' else 'none' }}">
+        Your team is running low on tokens for today — let your instructor know if you need more.
+    </p>
     <form method="post" action="/logout"><button type="submit">Log out</button></form>
 </div>
 
@@ -47,6 +50,16 @@
 const form = document.getElementById('chat-form');
 const input = document.getElementById('message-input');
 const messagesEl = document.getElementById('messages');
+const tokensUsedEl = document.getElementById('tokens-used');
+const sessionBudgetEl = document.getElementById('session-budget');
+const budgetWarningEl = document.getElementById('budget-warning');
+
+function updateBudgetDisplay(tokensUsed, sessionBudget, budgetStatus) {
+    if (tokensUsed === undefined) return;
+    tokensUsedEl.textContent = tokensUsed;
+    sessionBudgetEl.textContent = sessionBudget;
+    budgetWarningEl.style.display = (budgetStatus === 'warning') ? 'block' : 'none';
+}
 
 function appendMessage(role, text) {
     const div = document.createElement('div');
@@ -104,6 +117,8 @@ form.addEventListener('submit', async (e) => {
     if (data.coaching_tip) {
         insertCoachingTipBefore(thinkingEl, data.coaching_tip, data.example_rewrite);
     }
+
+    updateBudgetDisplay(data.tokens_used, data.session_token_budget, data.budget_status);
 });
 </script>
 {% endblock %}

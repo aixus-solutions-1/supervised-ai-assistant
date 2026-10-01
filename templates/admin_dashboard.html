@@ -45,6 +45,11 @@
                         <button type="submit">Confirm consent</button>
                     </form>
                     {% endif %}
+                    <form method="post" action="/admin/teams/{{ team_id }}/add-budget" style="display:inline">
+                        <input type="number" name="tokens" placeholder="tokens" min="1" required style="width:5rem">
+                        <input type="text" name="reason" placeholder="reason (optional)" style="width:9rem">
+                        <button type="submit">Add budget</button>
+                    </form>
                 </td>
             </tr>
         {% endfor %}
