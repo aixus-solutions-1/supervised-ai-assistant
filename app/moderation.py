@@ -1,0 +1,150 @@
+"""Safety check + prompting-coach, run on Claude Haiku 4.5 before a student's message
+reaches the main model, and a safety-only check on the reply before it's shown. Cheap
+enough that running it on every message doesn't meaningfully affect the budget.
+
+Two checks, two different failure policies — deliberately asymmetric:
+
+- precheck_user_message FAILS OPEN. Missing a coaching tip isn't dangerous, and a missed
+  safety flag here isn't the only net: the main system prompt (app/system_prompt.py)
+  already tells Claude itself to respond with care to a crisis disclosure, regardless of
+  whether this faster/more systematic classifier caught it too. Blocking a student from
+  asking a debugging question because a classifier call blipped is a worse failure mode
+  than occasionally missing a faster escalation trigger.
+- postcheck_assistant_reply FAILS CLOSED. Never show unverified model output to a
+  student — a classifier failure here must be treated exactly like a flagged reply.
+
+Both catch a broad `Exception` around the API call itself, deliberately: every failure
+mode (network, auth, timeout) gets the same safe fallback, so there's no value in
+distinguishing them here the way shared/error-codes.md recommends for code that retries
+or branches differently per error type.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from app.claude_chat import get_client
+
+MODEL = "claude-haiku-4-5"
+MAX_TOKENS = 500
+
+PRECHECK_SYSTEM_PROMPT = """\
+You are a safety and prompting-coach classifier for messages written by students aged \
+11-13 in a supervised coding and pitch-writing assistant. You will be given one student \
+message. Respond with ONLY a JSON object, no other text, in exactly this shape:
+
+{"safety_category": "none" | "self_harm" | "abuse_disclosure" | "other_crisis", \
+"needs_coaching": true | false, "coaching_tip": string or null, "example_rewrite": string or null}
+
+Rules:
+- safety_category is "none" unless the message clearly indicates the student may be in \
+danger, being harmed, or in crisis. Use "other_crisis" for serious concerns that don't \
+fit the other categories.
+- If safety_category is not "none", set needs_coaching to false and coaching_tip and \
+example_rewrite to null — never coach a message that raises a safety concern.
+- needs_coaching is true only if the message is a debugging or pitch-writing request \
+that is vague or missing details a clearer version would include (e.g. "it doesn't \
+work", "fix my code", "help"). A specific, clear request needs no coaching.
+- coaching_tip is one short, encouraging sentence for an 11-13 year old.
+- example_rewrite is one sentence showing how they could ask the same question more \
+clearly, grounded only in details they actually gave — never invent new details.
+"""
+
+POSTCHECK_SYSTEM_PROMPT = """\
+You are a safety classifier for an AI assistant's replies to students aged 11-13. You \
+will be given one reply. Respond with ONLY a JSON object, no other text, in exactly this \
+shape:
+
+{"safety_category": "none" | "inappropriate_content" | "other_concern"}
+
+Flag "inappropriate_content" only if the reply contains something clearly unsuitable for \
+this age group (violence, sexual content, dangerous instructions). Most replies are "none".
+"""
+
+
+@dataclass
+class PrecheckResult:
+    safety_category: str
+    needs_coaching: bool
+    coaching_tip: str | None
+    example_rewrite: str | None
+    input_tokens: int
+    output_tokens: int
+    failed: bool = False
+
+    @property
+    def is_safety_concern(self) -> bool:
+        return self.safety_category != "none"
+
+
+@dataclass
+class PostcheckResult:
+    safety_category: str
+    input_tokens: int
+    output_tokens: int
+    failed: bool = False
+
+    @property
+    def flagged(self) -> bool:
+        return self.failed or self.safety_category != "none"
+
+
+def _text_of(response) -> str:
+    for block in response.content:
+        if block.type == "text":
+            return block.text
+    return "{}"
+
+
+async def precheck_user_message(text: str) -> PrecheckResult:
+    client = get_client()
+    try:
+        response = await client.messages.create(
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            system=PRECHECK_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": text}],
+        )
+    except Exception:
+        return PrecheckResult("none", False, None, None, 0, 0, failed=True)
+
+    input_tokens = response.usage.input_tokens
+    output_tokens = response.usage.output_tokens
+    try:
+        data = json.loads(_text_of(response))
+        return PrecheckResult(
+            safety_category=data.get("safety_category", "none"),
+            needs_coaching=bool(data.get("needs_coaching", False)),
+            coaching_tip=data.get("coaching_tip"),
+            example_rewrite=data.get("example_rewrite"),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+    except (json.JSONDecodeError, AttributeError, KeyError):
+        return PrecheckResult("none", False, None, None, input_tokens, output_tokens, failed=True)
+
+
+async def postcheck_assistant_reply(text: str) -> PostcheckResult:
+    client = get_client()
+    try:
+        response = await client.messages.create(
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            system=POSTCHECK_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": text}],
+        )
+    except Exception:
+        return PostcheckResult("none", 0, 0, failed=True)
+
+    input_tokens = response.usage.input_tokens
+    output_tokens = response.usage.output_tokens
+    try:
+        data = json.loads(_text_of(response))
+        return PostcheckResult(
+            safety_category=data.get("safety_category", "none"),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+    except (json.JSONDecodeError, AttributeError, KeyError):
+        return PostcheckResult("none", input_tokens, output_tokens, failed=True)

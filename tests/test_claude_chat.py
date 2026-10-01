@@ -1,70 +1,47 @@
-"""Tests the orchestration in app/claude_chat.py against a fake Anthropic client — no
-network call, no API key needed. This covers everything *this app* controls: that history
-and system prompt are passed through, that streamed text is accumulated correctly, and
-that usage is captured after the stream ends.
-
-What this does NOT cover: whether `client.messages.stream(...)`, `.text_stream`, and
-`.get_final_message()` are the exact right calls against the real anthropic-python 1.x
-async client. That needs a live API key to confirm — see PHASE1_TASKS.md M5.
+"""Tests app/claude_chat.get_reply against a fake Anthropic client — no network call, no
+API key needed. Covers what this app controls: history and system prompt passed through,
+text extracted from content blocks, usage captured. Does NOT cover whether
+`client.messages.create(...)` is the exact right call against the real anthropic-python
+1.x async client — that needs a live key to confirm (see PHASE1_TASKS.md M5/M7).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
-from app.claude_chat import ReplyAccumulator, stream_reply
+from app.claude_chat import get_reply
 
 
-@dataclass
-class _FakeUsage:
-    input_tokens: int
-    output_tokens: int
+class _FakeTextBlock:
+    type = "text"
 
-
-class _FakeStream:
-    def __init__(self, chunks: list[str], input_tokens: int, output_tokens: int, stop_reason: str):
-        self._chunks = chunks
-        self._input_tokens = input_tokens
-        self._output_tokens = output_tokens
-        self._stop_reason = stop_reason
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def _text_stream_gen(self):
-        for chunk in self._chunks:
-            yield chunk
-
-    @property
-    def text_stream(self):
-        return self._text_stream_gen()
-
-    async def get_final_message(self):
-        return SimpleNamespace(
-            usage=_FakeUsage(self._input_tokens, self._output_tokens),
-            stop_reason=self._stop_reason,
-        )
+    def __init__(self, text: str):
+        self.text = text
 
 
 class _FakeMessages:
-    def __init__(self, fake_stream: _FakeStream):
-        self._fake_stream = fake_stream
+    def __init__(self, response):
+        self._response = response
         self.captured_kwargs: dict | None = None
 
-    def stream(self, **kwargs):
+    async def create(self, **kwargs):
         self.captured_kwargs = kwargs
-        return self._fake_stream
+        return self._response
 
 
 class _FakeClient:
-    def __init__(self, fake_stream: _FakeStream):
-        self.messages = _FakeMessages(fake_stream)
+    def __init__(self, response):
+        self.messages = _FakeMessages(response)
+
+
+def _fake_response(text: str, input_tokens: int, output_tokens: int, stop_reason: str = "end_turn"):
+    return SimpleNamespace(
+        content=[_FakeTextBlock(text)],
+        usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
+        stop_reason=stop_reason,
+    )
 
 
 @pytest.fixture
@@ -73,35 +50,25 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
-async def test_stream_reply_accumulates_text_and_usage(monkeypatch):
-    fake_stream = _FakeStream(
-        ["Hel", "lo, ", "world!"], input_tokens=42, output_tokens=7, stop_reason="end_turn"
-    )
-    fake_client = _FakeClient(fake_stream)
+async def test_get_reply_returns_text_and_usage(monkeypatch):
+    fake_client = _FakeClient(_fake_response("Try checking your loop condition.", 50, 20))
     monkeypatch.setattr("app.claude_chat.get_client", lambda: fake_client)
 
-    accumulator = ReplyAccumulator()
-    history = [{"role": "user", "content": "hi"}]
+    reply = await get_reply([{"role": "user", "content": "my loop never ends"}])
 
-    chunks = [chunk async for chunk in stream_reply(history, accumulator)]
-
-    assert chunks == ["Hel", "lo, ", "world!"]
-    assert accumulator.text == "Hello, world!"
-    assert accumulator.input_tokens == 42
-    assert accumulator.output_tokens == 7
-    assert accumulator.stop_reason == "end_turn"
+    assert reply.text == "Try checking your loop condition."
+    assert reply.input_tokens == 50
+    assert reply.output_tokens == 20
+    assert reply.stop_reason == "end_turn"
 
 
 @pytest.mark.anyio
-async def test_stream_reply_passes_history_and_model(monkeypatch):
-    fake_stream = _FakeStream([], input_tokens=1, output_tokens=1, stop_reason="end_turn")
-    fake_client = _FakeClient(fake_stream)
+async def test_get_reply_passes_history_and_model(monkeypatch):
+    fake_client = _FakeClient(_fake_response("ok", 1, 1))
     monkeypatch.setattr("app.claude_chat.get_client", lambda: fake_client)
 
     history = [{"role": "user", "content": "my bug is X"}]
-    accumulator = ReplyAccumulator()
-    async for _ in stream_reply(history, accumulator):
-        pass
+    await get_reply(history)
 
     assert fake_client.messages.captured_kwargs["messages"] == history
     assert fake_client.messages.captured_kwargs["model"] == "claude-sonnet-5"

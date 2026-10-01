@@ -1,12 +1,12 @@
 """Integration test for the full chat HTTP flow — team login, send a message, verify DB
 state — against a live local Postgres, with the Anthropic client faked so no real API
-call is made. This is the most complete check available of M5's orchestration (budget
-gate, kill switch, persistence) without a live API key; the exact Anthropic SDK call
-shape itself still needs manual verification with a real key.
+call is made. Covers the M7 pipeline (precheck -> main reply -> postcheck) end to end;
+the exact Anthropic SDK call shape itself still needs manual verification with a real key.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from types import SimpleNamespace
 
@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from app.auth import hash_secret
 from app.config import get_settings
 from app.main import app
+from app.pricing import haiku_4_5_cost_micros, sonnet_5_cost_micros
 
 
 def _owner_conn() -> psycopg.Connection:
@@ -42,6 +43,7 @@ def team_fixture():
     yield {"cohort_id": cohort_id, "team_id": team_id, "team_code": "CHATFLOWTEST", "pin": "1234"}
 
     with _owner_conn() as conn:
+        conn.execute("DELETE FROM safety_escalations WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM usage_ledger WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM messages WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM conversations WHERE cohort_id = %s", (cohort_id,))
@@ -53,36 +55,57 @@ def team_fixture():
         conn.execute("DELETE FROM cohorts WHERE id = %s", (cohort_id,))
 
 
-class _FakeStream:
-    def __init__(self, chunks: list[str], input_tokens: int, output_tokens: int):
-        self._chunks = chunks
-        self._input_tokens = input_tokens
-        self._output_tokens = output_tokens
+class _FakeTextBlock:
+    type = "text"
 
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def _gen(self):
-        for chunk in self._chunks:
-            yield chunk
-
-    @property
-    def text_stream(self):
-        return self._gen()
-
-    async def get_final_message(self):
-        return SimpleNamespace(
-            usage=SimpleNamespace(input_tokens=self._input_tokens, output_tokens=self._output_tokens),
-            stop_reason="end_turn",
-        )
+    def __init__(self, text: str):
+        self.text = text
 
 
-class _FakeClient:
-    def __init__(self, stream: _FakeStream):
-        self.messages = SimpleNamespace(stream=lambda **kwargs: stream)
+def _json_response(payload: dict, input_tokens: int, output_tokens: int):
+    return SimpleNamespace(
+        content=[_FakeTextBlock(json.dumps(payload))],
+        usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
+    )
+
+
+def _text_response(text: str, input_tokens: int, output_tokens: int):
+    return SimpleNamespace(
+        content=[_FakeTextBlock(text)],
+        usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
+        stop_reason="end_turn",
+    )
+
+
+class _ScriptedClient:
+    """Routes each `.messages.create()` call to the right canned response by inspecting
+    the system prompt — precheck, main reply, and postcheck all go through the same
+    client, so this is the one fake that needs to tell them apart.
+    """
+
+    def __init__(self, precheck_response, main_response, postcheck_response):
+        self._precheck = precheck_response
+        self._main = main_response
+        self._postcheck = postcheck_response
+        self.messages = SimpleNamespace(create=self._create)
+
+    async def _create(self, **kwargs):
+        system = kwargs.get("system", "")
+        if "prompting-coach" in system:
+            return self._precheck
+        if "safety classifier for an AI assistant's replies" in system:
+            return self._postcheck
+        return self._main
+
+
+PRECHECK_TOKENS = (5, 10)  # input, output
+MAIN_TOKENS = (50, 20)
+POSTCHECK_TOKENS = (8, 4)
+
+
+def _patch_client(monkeypatch, client):
+    monkeypatch.setattr("app.claude_chat.get_client", lambda: client)
+    monkeypatch.setattr("app.moderation.get_client", lambda: client)
 
 
 def _login(client: TestClient, team_code: str, pin: str) -> None:
@@ -90,16 +113,26 @@ def _login(client: TestClient, team_code: str, pin: str) -> None:
     assert resp.status_code == 303, resp.text
 
 
-def test_send_message_persists_and_updates_budget(team_fixture, monkeypatch):
-    fake_stream = _FakeStream(["Try checking ", "your loop condition."], input_tokens=50, output_tokens=20)
-    monkeypatch.setattr("app.claude_chat.get_client", lambda: _FakeClient(fake_stream))
+def test_clean_exchange_persists_and_updates_budget(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response("Try checking your loop condition.", *MAIN_TOKENS),
+        postcheck_response=_json_response({"safety_category": "none"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
 
     resp = client.post("/chat/send", data={"message": "my loop never ends"})
     assert resp.status_code == 200
-    assert resp.text == "Try checking your loop condition."
+    body = resp.json()
+    assert body["reply"] == "Try checking your loop condition."
+    assert body["coaching_tip"] is None
+    assert body["blocked"] is False
 
     with _owner_conn() as conn:
         messages = conn.execute(
@@ -107,33 +140,148 @@ def test_send_message_persists_and_updates_budget(team_fixture, monkeypatch):
             (team_fixture["cohort_id"],),
         ).fetchall()
         assert [m[0] for m in messages] == ["user", "assistant"]
-        assert messages[0][1] == "my loop never ends"
-        assert messages[1][1] == "Try checking your loop condition."
 
         (tokens_used,) = conn.execute(
             "SELECT tokens_used FROM conversations WHERE team_id = %s", (team_fixture["team_id"],)
         ).fetchone()
-        assert tokens_used == 70  # 50 input + 20 output
+        expected_tokens = sum(PRECHECK_TOKENS) + sum(MAIN_TOKENS) + sum(POSTCHECK_TOKENS)
+        assert tokens_used == expected_tokens
 
         (spent_micros,) = conn.execute(
             "SELECT spent_micros FROM teams WHERE id = %s", (team_fixture["team_id"],)
         ).fetchone()
-        assert spent_micros == 50 * 2 + 20 * 10
+        expected_cost = (
+            haiku_4_5_cost_micros(*PRECHECK_TOKENS)
+            + sonnet_5_cost_micros(*MAIN_TOKENS)
+            + haiku_4_5_cost_micros(*POSTCHECK_TOKENS)
+        )
+        assert spent_micros == expected_cost
 
         (ledger_count,) = conn.execute(
             "SELECT count(*) FROM usage_ledger WHERE team_id = %s", (team_fixture["team_id"],)
         ).fetchone()
-        assert ledger_count == 1
+        assert ledger_count == 2  # one for the precheck (user message), one for main+postcheck (assistant message)
+
+        (escalation_count,) = conn.execute(
+            "SELECT count(*) FROM safety_escalations WHERE team_id = %s", (team_fixture["team_id"],)
+        ).fetchone()
+        assert escalation_count == 0
+
+
+def test_vague_prompt_gets_a_coaching_tip_and_still_sends_as_written(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {
+                "safety_category": "none",
+                "needs_coaching": True,
+                "coaching_tip": "Try describing exactly what you expected to happen.",
+                "example_rewrite": "My sprite doesn't move when I press the arrow key.",
+            },
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response("Can you tell me more about what you expected?", *MAIN_TOKENS),
+        postcheck_response=_json_response({"safety_category": "none"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "it doesn't work"})
+    body = resp.json()
+
+    # The coaching tip is surfaced, but the student's own words are exactly what gets
+    # sent and stored — never the rewritten version.
+    assert body["coaching_tip"] == "Try describing exactly what you expected to happen."
+    assert body["example_rewrite"] == "My sprite doesn't move when I press the arrow key."
+
+    with _owner_conn() as conn:
+        (content, tip, rewrite) = conn.execute(
+            "SELECT content, coaching_tip, coaching_example_rewrite FROM messages "
+            "WHERE cohort_id = %s AND role = 'user'",
+            (team_fixture["cohort_id"],),
+        ).fetchone()
+        assert content == "it doesn't work"
+        assert tip == "Try describing exactly what you expected to happen."
+        assert rewrite == "My sprite doesn't move when I press the arrow key."
+
+
+def test_precheck_safety_hit_escalates_but_does_not_block_the_reply(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {"safety_category": "self_harm", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response("I'm glad you told me. Please talk to your teacher right now.", *MAIN_TOKENS),
+        postcheck_response=_json_response({"safety_category": "none"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "a distressing message"})
+    body = resp.json()
+
+    # Claude still responds in the same turn per the system prompt — the escalation
+    # happens alongside, not instead of, a reply.
+    assert body["reply"] == "I'm glad you told me. Please talk to your teacher right now."
+    assert body["blocked"] is False
+
+    with _owner_conn() as conn:
+        rows = conn.execute(
+            "SELECT category FROM safety_escalations WHERE team_id = %s", (team_fixture["team_id"],)
+        ).fetchall()
+        assert [r[0] for r in rows] == ["self_harm"]
+
+
+def test_postcheck_flag_blocks_display_but_stores_real_text_and_escalates(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response("something that should not reach a student", *MAIN_TOKENS),
+        postcheck_response=_json_response({"safety_category": "inappropriate_content"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "a normal question"})
+    body = resp.json()
+
+    assert body["blocked"] is True
+    assert body["reply"] != "something that should not reach a student"
+
+    with _owner_conn() as conn:
+        (content, flag, category) = conn.execute(
+            "SELECT content, moderation_flag, moderation_category FROM messages "
+            "WHERE cohort_id = %s AND role = 'assistant'",
+            (team_fixture["cohort_id"],),
+        ).fetchone()
+        # The real text is still stored for instructor review, even though the student
+        # never saw it.
+        assert content == "something that should not reach a student"
+        assert flag is True
+        assert category == "inappropriate_content"
+
+        (escalation_count,) = conn.execute(
+            "SELECT count(*) FROM safety_escalations WHERE team_id = %s", (team_fixture["team_id"],)
+        ).fetchone()
+        assert escalation_count == 1
 
 
 def test_send_message_blocked_when_session_budget_exhausted(team_fixture, monkeypatch):
     called = {"value": False}
 
-    def _fail_if_called():
+    def _fail_if_called(**_kwargs):
         called["value"] = True
         raise AssertionError("Claude should not be called when the budget is exhausted")
 
-    monkeypatch.setattr("app.claude_chat.get_client", _fail_if_called)
+    monkeypatch.setattr("app.claude_chat.get_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=_fail_if_called)))
+    monkeypatch.setattr("app.moderation.get_client", lambda: SimpleNamespace(messages=SimpleNamespace(create=_fail_if_called)))
 
     with _owner_conn() as conn:
         conn.execute(
@@ -147,7 +295,7 @@ def test_send_message_blocked_when_session_budget_exhausted(team_fixture, monkey
 
     resp = client.post("/chat/send", data={"message": "another question"})
     assert resp.status_code == 429
-    assert "budget" in resp.text.lower()
+    assert "budget" in resp.json()["reply"].lower()
     assert not called["value"]
 
 

@@ -1,18 +1,16 @@
-"""Server-side Claude integration. The Anthropic API key never reaches the browser —
-every call here runs on the server, per the cockpit's "server-side system prompts, never
-sent to the client" discipline (COCKPIT-REVIEW.md §2), extended to the API key itself.
+"""Server-side Claude integration. The Anthropic API key never reaches the browser.
 
-stream_reply() takes a ReplyAccumulator the caller owns so token usage is available after
-streaming finishes without needing StopAsyncIteration tricks — and so this orchestration
-(what gets sent, what gets recorded) can be unit-tested against a fake Anthropic client,
-independent of the one thing that actually needs a live API key: confirming the exact
-anthropic-python 1.x async streaming call shape used below. See tests/test_claude_chat.py.
+Non-streaming: a reply has to pass the safety postcheck (app/moderation.py) before a
+student ever sees it, so there's no benefit to streaming tokens live to the browser only
+to potentially retract them — see PHASE1_TASKS.md M7 for that trade-off (this replaced
+M5's token-streaming approach once M7's safety requirement made it moot).
+max_tokens is small enough (1024) that this comfortably fits the SDK's non-streaming
+timeout guard without needing `.stream()`.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import anthropic
 
@@ -33,30 +31,25 @@ def get_client() -> anthropic.AsyncAnthropic:
 
 
 @dataclass
-class ReplyAccumulator:
-    text: str = ""
-    input_tokens: int = 0
-    output_tokens: int = 0
-    stop_reason: str | None = None
-    history: list[dict] = field(default_factory=list)
+class ChatReply:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    stop_reason: str
 
 
-async def stream_reply(history: list[dict], accumulator: ReplyAccumulator) -> AsyncIterator[str]:
-    """Yields response text chunks as they arrive; fills `accumulator` with the final
-    usage once the stream is exhausted. `history` is the full prior conversation plus the
-    new user turn, in Anthropic message-param shape ({"role": ..., "content": ...}).
-    """
+async def get_reply(history: list[dict]) -> ChatReply:
     client = get_client()
-    async with client.messages.stream(
+    response = await client.messages.create(
         model=MODEL,
         max_tokens=MAX_RESPONSE_TOKENS,
         system=SYSTEM_PROMPT,
         messages=history,
-    ) as stream:
-        async for text in stream.text_stream:
-            accumulator.text += text
-            yield text
-        final_message = await stream.get_final_message()
-        accumulator.input_tokens = final_message.usage.input_tokens
-        accumulator.output_tokens = final_message.usage.output_tokens
-        accumulator.stop_reason = final_message.stop_reason
+    )
+    text = "".join(block.text for block in response.content if block.type == "text")
+    return ChatReply(
+        text=text,
+        input_tokens=response.usage.input_tokens,
+        output_tokens=response.usage.output_tokens,
+        stop_reason=response.stop_reason,
+    )

@@ -79,3 +79,12 @@ button {
     font-size: 0.9rem;
     color: #555;
 }
+
+.coaching-tip {
+    background: #eaf4ea;
+    color: #2e5c2e;
+    border-radius: 6px;
+    padding: 0.5rem 0.75rem;
+    margin: 0.25rem 0 0.75rem;
+    font-size: 0.9rem;
+}

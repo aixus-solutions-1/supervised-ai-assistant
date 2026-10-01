@@ -164,42 +164,79 @@ needs to increment its own `spent_micros` after every message. Fixed with a **co
 grant (migration 0006: `GRANT UPDATE (spent_micros) ON teams TO app_user`), not a blanket
 one, and locked in with a test that confirms `app_user` still cannot touch
 `consent_confirmed` or any other column on its own row.
-- [ ] Chat screen (Jinja2 + minimal JS): message history, input box, and the **persistent
-      on-screen disclosure banner** ("This is Claude, an AI, not a person. Your teacher can
-      read this.") — non-negotiable per the compliance map, ships with the first version of
-      this screen, not bolted on after
-- [ ] One-time "safe and responsible use" explainer shown before a team's first message —
-      satisfies Anthropic's "educational resources and guidance for minors" requirement
-      alongside whatever the instructor covers live
 
-## M6 — Two-tier token budget
+## M6 — Two-tier token budget — hard-stop built in M5; graduated UI + override still open
 *Depends on: M5.*
 
-- [ ] `conversations.session_token_budget` / `tokens_used`, decremented per exchange
-- [ ] Graduated UI: warning ~75–80% used, hard pause at 100% with a plain explanation
-- [ ] Admin "add more budget" action → `budget_overrides` row (team, session, admin, amount,
-      reason, timestamp)
-- [ ] Budget number itself is admin-tunable (a settings value), not hardcoded — start tight,
-      loosen after observing week 4
-- [ ] Cumulative safety cap: `teams.spent_cents` updated atomically with each message insert;
-      hard stop (kill-switch-style) if the cohort-wide cap is ever approached
+- [x] `conversations.session_token_budget` / `tokens_used`, incremented per exchange
+      (built in M5, since the send flow needed a budget check from the start)
+- [x] Cumulative safety cap: `teams.spent_micros` updated atomically with each message;
+      hard stop if the cohort-wide cap is reached (built in M5 — changed from cents to
+      micros, see M5 notes, so a single message's cost doesn't round to zero)
+- [x] Budget number is admin-tunable per team (`teams.session_token_budget`, set at team
+      creation), not hardcoded
+- [ ] **Still open:** graduated UI warning at ~75–80% used (currently it's a plain number
+      display plus a hard stop at 100%, no intermediate warning)
+- [ ] **Still open:** admin "add more budget" action → `budget_overrides` row (table exists
+      from migration 0003, no endpoint built yet)
 - [ ] Confirm Anthropic Console spend cap is set (Phase 0 item, cross-referenced here since
       it's the actual outer backstop)
 
-## M7 — Moderation & safety escalation
+## M7 — Moderation & safety escalation — done, extended with prompting-coach
 *Depends on: M5.*
 
-- [ ] Classifier pass (cheap model call) on every user message and every assistant reply,
-      before display
-- [ ] **Fail closed**: classifier error/timeout blocks display with a generic retry message,
-      never falls through to showing unfiltered content
-- [ ] Fixed category set: routine (`messages.moderation_flag`) vs. high-severity
-      (`safety_escalations` — self-harm, abuse disclosure)
-- [ ] Real-time notification on a `safety_escalations` row — **proposed default: email to
-      instructor + coordinator**, since it's two people and doesn't need a new vendor
-      account. Upgrade to SMS/push later if email proves too slow to notice. Redirect if you
-      want SMS from the start.
-- [ ] Escalation acknowledgment flow, logged (who saw it, when)
+- [x] Classifier pass on every user message (precheck) and every assistant reply
+      (postcheck), before display — both run on Claude Haiku 4.5 (`app/moderation.py`),
+      cheap enough not to meaningfully affect the budget
+- [x] **Deliberately asymmetric fail policy, not a single "fail closed" rule**: precheck
+      fails OPEN (a missed coaching tip or a missed faster-escalation-trigger isn't
+      dangerous on its own — the main system prompt already tells Claude to respond with
+      care to a crisis disclosure regardless), postcheck fails CLOSED (never show
+      unverified model output — a failure is treated exactly like a flagged reply)
+- [x] Fixed category set: routine (`messages.moderation_flag`/`moderation_category`, used
+      for both directions) vs. high-severity (`safety_escalations` — self_harm,
+      abuse_disclosure, other_crisis on the input side; inappropriate_content,
+      other_concern on the output side)
+- [x] **Extended beyond the original scope, per Nicole's request**: the precheck doubles as
+      a prompting coach. A vague prompt gets a one-line tip + example rewrite
+      (`messages.coaching_tip`/`coaching_example_rewrite`), surfaced to the student
+      alongside the reply — but **the student's own words are always what gets sent to
+      Claude and what's stored**, never a rewritten version. This was a deliberate choice
+      among three options (auto-rewrite / suggest-and-choose / always-send-as-written):
+      always-send-as-written won because it's the only one where what the student defends
+      in their final presentation is what they actually typed, and because seeing the
+      *consequence* of a vague prompt next to the tip teaches the cause-and-effect more
+      directly than intervening before they see that outcome.
+- [x] A precheck safety hit creates a `safety_escalations` row **and Claude still replies
+      in the same turn** (per the system prompt's crisis-response instruction) — escalation
+      happens alongside the reply, not instead of it. A postcheck flag **replaces what the
+      student sees** with a generic message, while the real flagged text is still stored
+      for instructor review.
+- [ ] **Still open:** real notification delivery. `app/notifications.py` only logs right
+      now — no SMTP/email service credential is configured yet. The `safety_escalations`
+      row always exists and is visible to the instructor review surface (M8) regardless,
+      but a crisis disclosure that only reaches a server log nobody is watching is not an
+      acceptable state to launch in. **This must be wired to a real channel before any real
+      student uses the system.**
+- [ ] Escalation acknowledgment flow, logged (who saw it, when) — table (`acknowledged_by`/
+      `acknowledged_at` on `safety_escalations`) exists, no admin UI yet (M8 territory)
+
+**Architecture change this forced on M5**: the chat reply is no longer token-streamed to
+the browser. A reply has to pass the safety postcheck before a student can see it, so
+there's no point streaming tokens live only to potentially retract them — `app/claude_chat.py`
+now makes a single non-streaming call, and the chat endpoint returns JSON
+(`{reply, coaching_tip, example_rewrite, blocked}`) instead of a chunked text body. The
+chat screen shows a brief "…" placeholder instead of a live-typing effect. Flag if the
+typing animation mattered to you — it's a UX trade-off made for safety, not a technical
+necessity, and a simulated client-side typewriter effect over the final text is a cheap
+thing to add back if you want it.
+
+29/29 automated tests pass, including a full HTTP integration test covering: a clean
+exchange, a coaching-triggering vague prompt (confirms the original text is what's stored
+and sent), a precheck safety hit (confirms escalation + an uninterrupted reply), and a
+postcheck flag (confirms the student sees a generic message while the real flagged text
+and an escalation row are still recorded). As with M5, the exact Haiku JSON-response
+parsing has not been exercised against the real API — only against fake clients.
 
 ## M8 — Instructor review surface
 *Depends on: M1, M3, M5.*

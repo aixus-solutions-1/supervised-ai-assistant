@@ -16,6 +16,7 @@
         <li>It's an AI, not a person — it can be wrong, so check its suggestions before you use them.</li>
         <li>Your teacher can read everything you write here, same as the prompt log you'd hand in anyway.</li>
         <li>Your team has a limited number of tokens for today — use them on your real questions.</li>
+        <li>Sometimes you'll see a tip about how to ask a clearer question — that's part of getting better at working with AI.</li>
         <li>If you ever feel unsafe or upset about anything, tell your teacher right away, not the AI.</li>
     </ul>
 </div>
@@ -23,8 +24,14 @@
 
 <div class="card">
     <div id="messages">
-        {% for role, content in messages %}
+        {% for role, content, coaching_tip, coaching_example_rewrite in messages %}
         <div class="message {{ role }}"><strong>{{ "You" if role == "user" else "Assistant" }}:</strong> {{ content }}</div>
+        {% if coaching_tip %}
+        <div class="coaching-tip">
+            <strong>Tip:</strong> {{ coaching_tip }}
+            {% if coaching_example_rewrite %}<br>Try something like: <em>{{ coaching_example_rewrite }}</em>{% endif %}
+        </div>
+        {% endif %}
         {% endfor %}
     </div>
 
@@ -40,7 +47,6 @@
 const form = document.getElementById('chat-form');
 const input = document.getElementById('message-input');
 const messagesEl = document.getElementById('messages');
-const tokensUsedEl = document.getElementById('tokens-used');
 
 function appendMessage(role, text) {
     const div = document.createElement('div');
@@ -53,13 +59,31 @@ function appendMessage(role, text) {
     return div;
 }
 
+function insertCoachingTipBefore(referenceNode, tip, exampleRewrite) {
+    const div = document.createElement('div');
+    div.className = 'coaching-tip';
+    const strong = document.createElement('strong');
+    strong.textContent = 'Tip: ';
+    div.appendChild(strong);
+    div.appendChild(document.createTextNode(tip));
+    if (exampleRewrite) {
+        div.appendChild(document.createElement('br'));
+        div.appendChild(document.createTextNode('Try something like: '));
+        const em = document.createElement('em');
+        em.textContent = exampleRewrite;
+        div.appendChild(em);
+    }
+    messagesEl.insertBefore(div, referenceNode);
+}
+
 form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
     appendMessage('user', text);
-    const assistantEl = appendMessage('assistant', '');
+
+    const thinkingEl = appendMessage('assistant', '…');
 
     const resp = await fetch('/chat/send', {
         method: 'POST',
@@ -67,19 +91,18 @@ form.addEventListener('submit', async (e) => {
         body: 'message=' + encodeURIComponent(text),
     });
 
-    if (!resp.ok) {
-        assistantEl.lastChild.textContent = await resp.text();
+    let data;
+    try {
+        data = await resp.json();
+    } catch (err) {
+        thinkingEl.lastChild.textContent = 'Something went wrong — try again.';
         return;
     }
 
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let fullText = '';
-    while (true) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        fullText += decoder.decode(value, {stream: true});
-        assistantEl.lastChild.textContent = fullText;
+    thinkingEl.lastChild.textContent = data.reply;
+
+    if (data.coaching_tip) {
+        insertCoachingTipBefore(thinkingEl, data.coaching_tip, data.example_rewrite);
     }
 });
 </script>

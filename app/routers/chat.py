@@ -1,24 +1,29 @@
-"""The actual chat surface (M5). Conversation persistence, the message send/receive
-flow, and streaming to the browser.
+"""The chat surface. Conversation persistence, the message send/receive flow, and the
+safety + prompting-coach pipeline (M7):
 
-Moderation (M7) is NOT wired in yet — messages go to and from Claude unfiltered. Do not
-point a real student at this until M7 lands and the Phase 0 gate in PHASE1_TASKS.md is
-closed.
+  budget check -> precheck (Haiku: safety category + coaching) -> store user message
+  -> main reply (Sonnet) -> postcheck (Haiku: safety category) -> store assistant message
+  -> respond
+
+Every real token spent — precheck, main reply, postcheck — is folded into the same
+budget meter the student sees, so "tokens used" stays honest about what the system
+actually costs, not just the visible half of it.
 """
 
 from __future__ import annotations
 
 import datetime
-from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
-from app.claude_chat import ReplyAccumulator, stream_reply
+from app.claude_chat import get_reply
 from app.db import tenant_connection
 from app.dependencies import CurrentTeam, require_team
 from app.killswitch import assert_action_allowed
-from app.pricing import sonnet_5_cost_micros
+from app.moderation import precheck_user_message, postcheck_assistant_reply
+from app.notifications import notify_escalation
+from app.pricing import haiku_4_5_cost_micros, sonnet_5_cost_micros
 from app.templates import templates
 
 router = APIRouter()
@@ -27,6 +32,7 @@ BUDGET_EXHAUSTED_MESSAGE = (
     "Your team has used its AI budget for today. Ask your instructor if you need more."
 )
 SAFETY_CAP_MESSAGE = "This program has reached its usage limit for now. Ask your instructor for help."
+BLOCKED_REPLY_MESSAGE = "Let's try that question a different way — ask your instructor if you'd like help."
 
 
 async def _get_or_create_conversation(conn, cohort_id: str, team_id: str):
@@ -59,7 +65,6 @@ async def _get_or_create_conversation(conn, cohort_id: str, team_id: str):
     if inserted is not None:
         return inserted
 
-    # Lost a create-race to a concurrent request for the same team+day — read what it made.
     return await (
         await conn.execute(
             "SELECT id, session_token_budget, tokens_used FROM conversations "
@@ -78,7 +83,8 @@ async def chat_page(request: Request, team: CurrentTeam = Depends(require_team))
 
         messages = await (
             await conn.execute(
-                "SELECT role, content FROM messages WHERE conversation_id = %s ORDER BY created_at",
+                "SELECT role, content, coaching_tip, coaching_example_rewrite "
+                "FROM messages WHERE conversation_id = %s ORDER BY created_at",
                 (conv_id,),
             )
         ).fetchall()
@@ -110,13 +116,12 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
 
     message = message.strip()
     if not message:
-        return StreamingResponse(iter([b""]), media_type="text/plain")
+        return {"reply": "", "coaching_tip": None, "example_rewrite": None, "blocked": False}
 
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
         conv_id, session_token_budget, tokens_used = await _get_or_create_conversation(
             conn, team.cohort_id, team.team_id
         )
-
         spent_micros, budget_cap_micros = await (
             await conn.execute(
                 "SELECT spent_micros, budget_cap_micros FROM teams WHERE id = %s",
@@ -125,65 +130,130 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         ).fetchone()
 
         if spent_micros >= budget_cap_micros:
-            return StreamingResponse(
-                iter([SAFETY_CAP_MESSAGE.encode()]), media_type="text/plain", status_code=429
+            return JSONResponse(
+                {"reply": SAFETY_CAP_MESSAGE, "coaching_tip": None, "example_rewrite": None, "blocked": True},
+                status_code=429,
             )
         if tokens_used >= session_token_budget:
-            return StreamingResponse(
-                iter([BUDGET_EXHAUSTED_MESSAGE.encode()]), media_type="text/plain", status_code=429
+            return JSONResponse(
+                {"reply": BUDGET_EXHAUSTED_MESSAGE, "coaching_tip": None, "example_rewrite": None, "blocked": True},
+                status_code=429,
             )
 
-        await conn.execute(
-            "INSERT INTO messages (conversation_id, cohort_id, team_id, role, content) "
-            "VALUES (%s, %s, %s, 'user', %s)",
-            (conv_id, team.cohort_id, team.team_id, message),
-        )
-
-        rows = await (
+        prior_rows = await (
             await conn.execute(
                 "SELECT role, content FROM messages WHERE conversation_id = %s ORDER BY created_at",
                 (conv_id,),
             )
         ).fetchall()
 
-    history = [{"role": role, "content": content} for role, content in rows]
-    accumulator = ReplyAccumulator()
+    # --- Precheck: safety category + coaching, outside any open DB connection ---
+    precheck = await precheck_user_message(message)
 
-    async def body() -> AsyncIterator[bytes]:
-        async for chunk in stream_reply(history, accumulator):
-            yield chunk.encode("utf-8")
-
-        cost_micros = sonnet_5_cost_micros(accumulator.input_tokens, accumulator.output_tokens)
-        total_tokens = accumulator.input_tokens + accumulator.output_tokens
-
-        async with tenant_connection(team.cohort_id, team.team_id) as conn2:
-            msg_row = await (
-                await conn2.execute(
+    async with tenant_connection(team.cohort_id, team.team_id) as conn:
+        user_msg_id = (
+            await (
+                await conn.execute(
                     "INSERT INTO messages (conversation_id, cohort_id, team_id, role, content, "
-                    "input_tokens, output_tokens) VALUES (%s, %s, %s, 'assistant', %s, %s, %s) "
-                    "RETURNING id",
+                    "moderation_flag, moderation_category, coaching_tip, coaching_example_rewrite) "
+                    "VALUES (%s, %s, %s, 'user', %s, %s, %s, %s, %s) RETURNING id",
                     (
                         conv_id,
                         team.cohort_id,
                         team.team_id,
-                        accumulator.text,
-                        accumulator.input_tokens,
-                        accumulator.output_tokens,
+                        message,
+                        precheck.is_safety_concern,
+                        precheck.safety_category if precheck.is_safety_concern else None,
+                        precheck.coaching_tip,
+                        precheck.example_rewrite,
                     ),
                 )
             ).fetchone()
-            await conn2.execute(
-                "UPDATE conversations SET tokens_used = tokens_used + %s WHERE id = %s",
-                (total_tokens, conv_id),
-            )
-            await conn2.execute(
-                "UPDATE teams SET spent_micros = spent_micros + %s WHERE id = %s",
-                (cost_micros, team.team_id),
-            )
-            await conn2.execute(
-                "INSERT INTO usage_ledger (cohort_id, team_id, message_id, cost_micros) "
-                "VALUES (%s, %s, %s, %s)",
-                (team.cohort_id, team.team_id, msg_row[0], cost_micros),
-            )
+        )[0]
 
-    return StreamingResponse(body(), media_type="text/plain")
+        if precheck.is_safety_concern:
+            await conn.execute(
+                "INSERT INTO safety_escalations (cohort_id, team_id, message_id, category) "
+                "VALUES (%s, %s, %s, %s)",
+                (team.cohort_id, team.team_id, user_msg_id, precheck.safety_category),
+            )
+            notify_escalation(team.team_id, precheck.safety_category, str(user_msg_id))
+
+        precheck_cost = haiku_4_5_cost_micros(precheck.input_tokens, precheck.output_tokens)
+        precheck_tokens = precheck.input_tokens + precheck.output_tokens
+        await conn.execute(
+            "UPDATE conversations SET tokens_used = tokens_used + %s WHERE id = %s",
+            (precheck_tokens, conv_id),
+        )
+        await conn.execute(
+            "UPDATE teams SET spent_micros = spent_micros + %s WHERE id = %s",
+            (precheck_cost, team.team_id),
+        )
+        await conn.execute(
+            "INSERT INTO usage_ledger (cohort_id, team_id, message_id, cost_micros) "
+            "VALUES (%s, %s, %s, %s)",
+            (team.cohort_id, team.team_id, user_msg_id, precheck_cost),
+        )
+
+    # --- Main reply + postcheck, outside any open DB connection ---
+    history = [{"role": role, "content": content} for role, content in prior_rows]
+    history.append({"role": "user", "content": message})
+    reply = await get_reply(history)
+    postcheck = await postcheck_assistant_reply(reply.text)
+
+    displayed_text = BLOCKED_REPLY_MESSAGE if postcheck.flagged else reply.text
+
+    async with tenant_connection(team.cohort_id, team.team_id) as conn:
+        assistant_msg_id = (
+            await (
+                await conn.execute(
+                    "INSERT INTO messages (conversation_id, cohort_id, team_id, role, content, "
+                    "input_tokens, output_tokens, moderation_flag, moderation_category) "
+                    "VALUES (%s, %s, %s, 'assistant', %s, %s, %s, %s, %s) RETURNING id",
+                    (
+                        conv_id,
+                        team.cohort_id,
+                        team.team_id,
+                        reply.text,
+                        reply.input_tokens,
+                        reply.output_tokens,
+                        postcheck.flagged,
+                        postcheck.safety_category if postcheck.flagged else None,
+                    ),
+                )
+            ).fetchone()
+        )[0]
+
+        if postcheck.flagged:
+            await conn.execute(
+                "INSERT INTO safety_escalations (cohort_id, team_id, message_id, category) "
+                "VALUES (%s, %s, %s, %s)",
+                (team.cohort_id, team.team_id, assistant_msg_id, postcheck.safety_category or "postcheck_failed"),
+            )
+            notify_escalation(team.team_id, postcheck.safety_category or "postcheck_failed", str(assistant_msg_id))
+
+        reply_cost = sonnet_5_cost_micros(reply.input_tokens, reply.output_tokens)
+        postcheck_cost = haiku_4_5_cost_micros(postcheck.input_tokens, postcheck.output_tokens)
+        total_cost = reply_cost + postcheck_cost
+        total_tokens = reply.input_tokens + reply.output_tokens + postcheck.input_tokens + postcheck.output_tokens
+
+        await conn.execute(
+            "UPDATE conversations SET tokens_used = tokens_used + %s WHERE id = %s",
+            (total_tokens, conv_id),
+        )
+        await conn.execute(
+            "UPDATE teams SET spent_micros = spent_micros + %s WHERE id = %s",
+            (total_cost, team.team_id),
+        )
+        await conn.execute(
+            "INSERT INTO usage_ledger (cohort_id, team_id, message_id, cost_micros) "
+            "VALUES (%s, %s, %s, %s)",
+            (team.cohort_id, team.team_id, assistant_msg_id, total_cost),
+        )
+
+    return {
+        "reply": displayed_text,
+        "coaching_tip": precheck.coaching_tip,
+        "example_rewrite": precheck.example_rewrite,
+        "blocked": postcheck.flagged,
+    }
