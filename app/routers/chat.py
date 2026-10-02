@@ -12,6 +12,8 @@ actually costs, not just the visible half of it.
 
 from __future__ import annotations
 
+import datetime
+
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -32,10 +34,18 @@ BUDGET_EXHAUSTED_MESSAGE = (
 )
 SAFETY_CAP_MESSAGE = "This program has reached its usage limit for now. Ask your instructor for help."
 BLOCKED_REPLY_MESSAGE = "Let's try that question a different way — ask your instructor if you'd like help."
+TOO_FAST_MESSAGE = "Hold on a moment before sending another message."
+TALK_TO_CLAUDE_FAILED_MESSAGE = "Couldn't reach the AI just now — try again in a moment."
 
 # Graduated budget warning — a plain number display plus a hard stop at 100% doesn't give
 # a team any notice before they're cut off mid-task. Below this, the UI shows nothing extra.
 WARNING_THRESHOLD = 0.75
+
+# M10 hardening: a minimum gap between sends, independent of the token budget. The budget
+# bounds total spend; this bounds request *frequency* — protecting against a burst of
+# rapid-fire requests (a scripted client, or just a kid mashing the button) that could
+# still fit under budget while hammering the server and the Anthropic API.
+MIN_SECONDS_BETWEEN_MESSAGES = 2
 
 
 def _budget_status(tokens_used: int, session_token_budget: int) -> str:
@@ -95,6 +105,29 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         conv_id, session_token_budget, tokens_used = await get_or_create_conversation(
             conn, team.cohort_id, team.team_id
         )
+
+        (last_sent,) = await (
+            await conn.execute(
+                "SELECT max(created_at) FROM messages WHERE team_id = %s AND role = 'user'",
+                (team.team_id,),
+            )
+        ).fetchone()
+        if last_sent is not None:
+            elapsed = (datetime.datetime.now(datetime.timezone.utc) - last_sent).total_seconds()
+            if elapsed < MIN_SECONDS_BETWEEN_MESSAGES:
+                return JSONResponse(
+                    {
+                        "reply": TOO_FAST_MESSAGE,
+                        "coaching_tip": None,
+                        "example_rewrite": None,
+                        "blocked": True,
+                        "tokens_used": tokens_used,
+                        "session_token_budget": session_token_budget,
+                        "budget_status": _budget_status(tokens_used, session_token_budget),
+                    },
+                    status_code=429,
+                )
+
         spent_micros, budget_cap_micros = await (
             await conn.execute(
                 "SELECT spent_micros, budget_cap_micros FROM teams WHERE id = %s",
@@ -187,7 +220,35 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
     # --- Main reply + postcheck, outside any open DB connection ---
     history = [{"role": role, "content": content} for role, content in prior_rows]
     history.append({"role": "user", "content": message})
-    reply = await get_reply(history)
+
+    try:
+        reply = await get_reply(history)
+    except Exception:
+        # M10 hardening: any failure reaching Claude — auth, rate limit, connection,
+        # timeout — must degrade to a friendly message, not a raw 500. Deliberately broad,
+        # not just anthropic.APIError: the dry run caught the SDK raising a bare TypeError
+        # ("Could not resolve authentication method") when no API key is configured,
+        # which isn't an APIError subclass at all — proof that narrow typed catching
+        # isn't sufficient for the one call in this app where failing ungracefully means
+        # showing a raw error to a child. The recovery action is identical regardless of
+        # cause, same reasoning as app/moderation.py's broad catches.
+        # The student's message and the precheck's cost are already persisted above;
+        # there's nothing to record for a reply that never arrived, so no assistant row
+        # is written.
+        updated_tokens_used = tokens_used + precheck_tokens
+        return JSONResponse(
+            {
+                "reply": TALK_TO_CLAUDE_FAILED_MESSAGE,
+                "coaching_tip": precheck.coaching_tip,
+                "example_rewrite": precheck.example_rewrite,
+                "blocked": True,
+                "tokens_used": updated_tokens_used,
+                "session_token_budget": session_token_budget,
+                "budget_status": _budget_status(updated_tokens_used, session_token_budget),
+            },
+            status_code=502,
+        )
+
     postcheck = await postcheck_assistant_reply(reply.text)
 
     displayed_text = BLOCKED_REPLY_MESSAGE if postcheck.flagged else reply.text

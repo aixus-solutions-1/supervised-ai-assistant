@@ -26,9 +26,10 @@ re-consent calls, written compliance doc) is running in parallel, separately, pe
 - [ ] **Public-facing compliance statement published** (Anthropic's guidelines require this be
       "clearly stated on the organization's website or similar public-facing documentation" —
       distinct from the internal doc above, this one is public)
-- [ ] Onboarding "safe and responsible use" explainer drafted (app-side short screen + whatever
-      the instructor folds into the live curriculum) — required by Anthropic's guidelines,
-      not previously in the plan
+- [x] Onboarding "safe and responsible use" explainer drafted and built (app-side: the
+      one-time card shown before a team's first message, `templates/chat.html`, built in
+      M5/M7) — still open on Nicole's side: whatever the instructor folds into the live
+      curriculum itself
 - [ ] Fresh Anthropic API key issued, **Console-level spend cap set**
 
 None of Milestone 5 onward (real model calls, real student accounts) should go live before
@@ -328,14 +329,63 @@ skipping one with an escalation, leaving a recent cohort untouched, the explicit
 delete removing everything including escalations, and the HTTP route rejecting a wrong
 confirmation code before accepting a correct one.
 
-## M10 — Pre-launch hardening
+## M10 — Pre-launch hardening — code-side items done; Phase 0 still gates launch
 *Depends on: everything above.*
 
-- [ ] Rate limiting audit across every public endpoint (login, chat send) — fail-closed
-- [ ] Secrets audit — confirm nothing from `aixus-cockpit`'s env leaked in via copy-paste
-- [ ] Re-run the RLS isolation test one more time against the final schema
-- [ ] Full dry run with fake team accounts (no real student data) through every screen
-- [ ] Confirm every Phase 0 checklist item is closed before flipping on real accounts
+- [x] **Rate limiting audit across every public endpoint.** Login (team and admin) was
+      already covered by M3/M4's persisted lockout. `/chat/send` was not — budget bounds
+      total spend but says nothing about request *frequency*. Added a
+      `MIN_SECONDS_BETWEEN_MESSAGES` cooldown (`app/routers/chat.py`): a second send within
+      2 seconds of the last is rejected with a friendly 429, before any Claude call.
+      Unauthenticated `GET` form pages and `/health` remain unlimited — no side effects, not
+      a meaningful vector at this scale. Authenticated admin `POST` routes rely on the TOTP
+      login gate rather than their own per-action limit — reasonable for two trusted humans.
+- [x] **Secrets audit.** Confirmed via `git log` that `.env` was never committed; grepped
+      all tracked files and full git history for cockpit secret variable names/values,
+      API-key-shaped strings, and this session's own locally-generated secrets (TOTP seed,
+      Fernet key, session secret) — all clean, none leaked.
+- [x] **RLS re-run.** Covered by the full suite (47/47, including all `test_rls.py` cases)
+      against the final schema as of migration 0009.
+- [x] **Full dry run, real browser, every screen** — not curl, the actual UI: team login →
+      chat → admin login → dashboard → review transcripts → transcript view → escalations
+      inbox → team creation → the one-time credentials screen. Zero console errors across
+      the whole session. Skipped clicking the live "Delete data" button specifically
+      because it fires a native JS `confirm()` dialog by design — already covered by
+      `test_retention.py`'s HTTP-level tests instead, so nothing was left unverified.
+
+  **Two real findings, both from using the actual browser, that no amount of mocked
+  testing would have caught:**
+  1. Sending a chat message with no Anthropic API key configured raised a bare `TypeError`
+     ("Could not resolve authentication method") — not an `anthropic.APIError` subclass.
+     The existing `except anthropic.APIError:` around the main Claude call missed it
+     entirely, and the student saw the client's generic fallback text instead of the
+     intended friendly message. **Fixed**: broadened to `except Exception:`, with a comment
+     recording why a narrow typed catch provably isn't sufficient for this one call — same
+     reasoning as `app/moderation.py`'s existing broad catches. Locked in with a new test
+     (`test_non_api_error_during_reply_also_degrades_gracefully`) that raises a bare
+     `TypeError` the same way.
+  2. A team created before migration 0005 (the cents→micros rename) displayed a $0.01
+     budget cap instead of $50 — migration 0005 changed the column's *scale* but never
+     rescaled existing row values, so an old value of `5000` silently went from meaning
+     "5000 cents" to "5000 micros", a 10,000x shrink. **Not fixed via migration** — no real
+     cohort or team has ever existed in any deployed environment, so there is no real data
+     to rescale; the only affected row was this session's own manual test team, corrected
+     directly. Recorded here as a standing lesson: **a migration that changes a value's
+     unit or scale must rescale existing rows in the same migration, or state explicitly
+     that none exist yet** — don't assume a rename-and-retype is safe by itself.
+- [ ] **Confirm every Phase 0 checklist item is closed before flipping on real accounts —
+      still open, and it's Nicole's half, not a coding task.** The outreach email, the
+      lawyer question, the four re-consent calls, the internal compliance doc, the
+      **public-facing** compliance statement, and the fresh API key with a Console-level
+      spend cap are all still unconfirmed as of this commit. The build is ready to run
+      against a real key the moment they're closed — it is not ready to run against a real
+      student until they are.
+
+47/47 automated tests pass (3 new to M10, plus 1 more than planned once the dry run forced
+a fix). This closes out the Phase 1 milestone list (M0–M10) on the code side. What's left
+is entirely the Phase 0 gate above, and the one manual verification flagged since M5: one
+real exchange against a real (throwaway) Anthropic key, to confirm the SDK call shape
+itself works, which nothing in this sandbox could exercise.
 
 ---
 
