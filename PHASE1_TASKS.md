@@ -288,16 +288,45 @@ logs) means nobody is actually prompted to go looking. M8 makes escalations visi
 it doesn't make them noticed. That gap is still the thing to close before real students
 use this.
 
-## M9 — Retention & deletion
+## M9 — Retention & deletion — done
 *Depends on: M1.*
 
-- [ ] Manual admin action for v1 (scheduled job can wait) to hard-delete conversations/
-      messages past the retention window (90 days post-cohort-end, per the compliance map)
-- [ ] Admin "delete this team's data" action for a withdrawal or parent request, with
-      confirmation step
-- [ ] Confirm and document what this does *not* remove (Railway/Postgres backup window) —
-      already flagged in the compliance map, make sure the deletion UI doesn't imply more
-      than it delivers
+- [x] Manual admin action (`POST /admin/retention/sweep`), no scheduled job yet (fine at
+      this scale) — hard-deletes conversations, messages, usage ledger entries, instructor
+      access log rows, and budget overrides for cohorts whose `ends_on` is more than 90
+      days past. **Conversations with a safety escalation attached are skipped
+      automatically** — a routine age-based sweep should never be what silently deletes
+      incident evidence; the sweep reports how many it skipped so an admin can review and
+      delete those deliberately if appropriate.
+- [x] Admin "delete this team's data" action (`POST /admin/teams/{id}/delete-data`) for a
+      withdrawal or parent request — requires **typing the team's code** as confirmation
+      (not just a click), plus a JS confirm dialog as a second layer. Unlike the sweep,
+      this deletes escalations too, since it's a conscious, named action about one specific
+      team, not an automated cleanup.
+- [x] Documented in the admin UI itself, not just in this file: **this does not remove
+      backup copies** — Railway/Postgres backups persist for their own retention window
+      regardless. The retention card on the dashboard states this explicitly so the UI
+      never implies more than it delivers.
+
+**This is now the third time the same bug class has bitten a migration in this
+project** — see M6's notes for the first. A column-scoped (or even table-level) `GRANT`
+is necessary but not sufficient on a table with `FORCE ROW LEVEL SECURITY`; it also needs
+a matching RLS policy for that command, or Postgres silently affects zero rows with no
+error at all. This migration (0009) hit it twice in a row while being written specifically
+*to avoid* repeating it: `conversations` and `messages` needed new `FOR DELETE` policies
+(expected), and then the delete-team-data test failed with a **foreign-key violation**
+(not a silent no-op this time, because messages has an inbound FK from usage_ledger) —
+root cause was mistakenly assuming `usage_ledger`'s existing admin policy was `FOR ALL`
+like the other three audit tables, when it's actually `FOR SELECT` only. Both gaps were
+caught by direct reproduction scripts and real assertions on the actual deleted state, not
+by trusting that an HTTP 303 redirect meant the delete worked. **Lesson for any future
+grant on a FORCE RLS table: check the exact command type of every existing policy by
+name, never assume consistency with a similar-looking table.**
+
+43/43 automated tests pass, including 6 new to M9: the sweep deleting an old conversation,
+skipping one with an escalation, leaving a recent cohort untouched, the explicit per-team
+delete removing everything including escalations, and the HTTP route rejecting a wrong
+confirmation code before accepting a correct one.
 
 ## M10 — Pre-launch hardening
 *Depends on: everything above.*

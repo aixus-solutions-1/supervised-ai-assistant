@@ -11,6 +11,32 @@
     <form method="post" action="/admin/logout"><button type="submit">Log out</button></form>
 </div>
 
+{% if swept is not none %}
+<div class="card">
+    <p>Retention sweep: deleted {{ swept }} conversation(s) past the 90-day window.
+    {% if skipped %}Skipped {{ skipped }} with a safety escalation attached — review and delete those manually if appropriate.{% endif %}</p>
+</div>
+{% endif %}
+{% if deleted_conversations is not none %}
+<div class="card"><p>Deleted {{ deleted_conversations }} conversation(s) and all related data for that team.</p></div>
+{% endif %}
+{% if delete_error %}
+<div class="card"><p class="error">Team code didn't match what you typed — nothing was deleted.</p></div>
+{% endif %}
+
+<div class="card">
+    <h2>Retention</h2>
+    <p>Hard-deletes conversations — and the messages, usage records, access logs, and
+       budget overrides under them — for cohorts that ended more than 90 days ago.
+       Conversations with a safety escalation attached are skipped automatically.</p>
+    <p><strong>This does not remove backup copies.</strong> Railway/Postgres backups persist
+       for their own retention window regardless of this action — don't describe this to a
+       parent as "gone everywhere" without that caveat.</p>
+    <form method="post" action="/admin/retention/sweep">
+        <button type="submit">Run retention sweep now</button>
+    </form>
+</div>
+
 <div class="card">
     <h2>New cohort</h2>
     <form method="post" action="/admin/cohorts">
@@ -45,10 +71,17 @@
                         <button type="submit">Confirm consent</button>
                     </form>
                     {% endif %}
+                    <br>
                     <form method="post" action="/admin/teams/{{ team_id }}/add-budget" style="display:inline">
                         <input type="number" name="tokens" placeholder="tokens" min="1" required style="width:5rem">
                         <input type="text" name="reason" placeholder="reason (optional)" style="width:9rem">
                         <button type="submit">Add budget</button>
+                    </form>
+                    <br>
+                    <form method="post" action="/admin/teams/{{ team_id }}/delete-data" style="display:inline"
+                          onsubmit="return confirm('This permanently deletes all of {{ team_code }}\'s conversation data. Are you sure?');">
+                        <input type="text" name="confirm_team_code" placeholder="type {{ team_code }} to confirm" style="width:11rem">
+                        <button type="submit">Delete data</button>
                     </form>
                 </td>
             </tr>

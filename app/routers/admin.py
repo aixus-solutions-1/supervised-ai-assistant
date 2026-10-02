@@ -15,6 +15,7 @@ from app.db import admin_connection
 from app.dependencies import CurrentAdmin, require_admin
 from app.killswitch import assert_action_allowed
 from app.rate_limit import is_locked_out, record_attempt
+from app.retention import delete_team_data, sweep_expired_conversations
 from app.sessions import ADMIN_COOKIE_MAX_AGE, ADMIN_COOKIE_NAME, create_admin_cookie
 from app.team_codes import generate_pin, generate_team_code
 from app.templates import templates
@@ -88,7 +89,14 @@ async def admin_logout():
 
 
 @router.get("", response_class=HTMLResponse)
-async def admin_dashboard(request: Request, admin: CurrentAdmin = Depends(require_admin)):
+async def admin_dashboard(
+    request: Request,
+    admin: CurrentAdmin = Depends(require_admin),
+    swept: int | None = None,
+    skipped: int | None = None,
+    deleted_conversations: int | None = None,
+    delete_error: int | None = None,
+):
     async with admin_connection() as conn:
         cohorts = await (
             await conn.execute(
@@ -121,6 +129,10 @@ async def admin_dashboard(request: Request, admin: CurrentAdmin = Depends(requir
             "cohorts": cohorts,
             "teams_by_cohort": teams_by_cohort,
             "unacknowledged_count": unacknowledged_count,
+            "swept": swept,
+            "skipped": skipped,
+            "deleted_conversations": deleted_conversations,
+            "delete_error": delete_error,
         },
     )
 
@@ -354,3 +366,33 @@ async def acknowledge_escalation(escalation_id: str, admin: CurrentAdmin = Depen
             (admin.admin_id, escalation_id),
         )
     return RedirectResponse(url="/admin/escalations", status_code=303)
+
+
+@router.post("/retention/sweep")
+async def run_retention_sweep(admin: CurrentAdmin = Depends(require_admin)):
+    assert_action_allowed("retention_sweep")
+    async with admin_connection() as conn:
+        summary = await sweep_expired_conversations(conn)
+    return RedirectResponse(
+        url=f"/admin?swept={summary['deleted']}&skipped={summary['skipped']}", status_code=303
+    )
+
+
+@router.post("/teams/{team_id}/delete-data")
+async def delete_team_data_route(
+    team_id: str,
+    confirm_team_code: str = Form(...),
+    admin: CurrentAdmin = Depends(require_admin),
+):
+    assert_action_allowed("delete_team_data")
+    async with admin_connection() as conn:
+        team_row = await (
+            await conn.execute("SELECT team_code FROM teams WHERE id = %s", (team_id,))
+        ).fetchone()
+
+        if team_row is None or team_row[0] != confirm_team_code.strip().upper():
+            return RedirectResponse(url="/admin?delete_error=1", status_code=303)
+
+        deleted_count = await delete_team_data(conn, team_id)
+
+    return RedirectResponse(url=f"/admin?deleted_conversations={deleted_count}", status_code=303)

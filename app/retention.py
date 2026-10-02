@@ -1,0 +1,113 @@
+"""Retention and deletion — two deliberately different actions:
+
+1. sweep_expired_conversations(): a routine age-based sweep. Hard-deletes conversations
+   (and everything under them) for cohorts that ended more than RETENTION_DAYS ago.
+   Conversations with a safety_escalation attached are SKIPPED — an incident record
+   shouldn't be silently destroyed by an automated, age-based cleanup nobody specifically
+   reviewed.
+2. delete_team_data(): an explicit, deliberate deletion of one team's data for a
+   withdrawal or parent request. Deletes escalations too — this is a conscious, named
+   action triggered by an actual request, not an automated sweep, so there's no reason to
+   hold anything back.
+
+What this does NOT remove: Railway/Postgres's own backup/point-in-time-recovery window. A
+hard DELETE here is immediate and real in the live database, but backup copies persist for
+the provider's own retention window regardless. Don't describe either action to a parent
+as "permanently and completely gone everywhere" without that caveat.
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+
+logger = logging.getLogger("retention")
+
+RETENTION_DAYS = 90
+
+
+async def _delete_conversations(conn, conversation_ids: list) -> None:
+    if not conversation_ids:
+        return
+    await conn.execute(
+        "DELETE FROM usage_ledger WHERE message_id IN "
+        "(SELECT id FROM messages WHERE conversation_id = ANY(%s))",
+        (conversation_ids,),
+    )
+    await conn.execute(
+        "DELETE FROM safety_escalations WHERE message_id IN "
+        "(SELECT id FROM messages WHERE conversation_id = ANY(%s))",
+        (conversation_ids,),
+    )
+    await conn.execute(
+        "DELETE FROM instructor_access_log WHERE conversation_id = ANY(%s)", (conversation_ids,)
+    )
+    await conn.execute(
+        "DELETE FROM budget_overrides WHERE conversation_id = ANY(%s)", (conversation_ids,)
+    )
+    await conn.execute("DELETE FROM messages WHERE conversation_id = ANY(%s)", (conversation_ids,))
+    await conn.execute("DELETE FROM conversations WHERE id = ANY(%s)", (conversation_ids,))
+
+
+async def sweep_expired_conversations(conn) -> dict:
+    """Routine 90-day retention sweep, run manually by an admin (no scheduled job yet —
+    fine at this scale per PHASE1_TASKS.md M9). Returns how many conversations were
+    deleted and how many were skipped because a safety escalation is attached.
+    """
+    cutoff = datetime.date.today() - datetime.timedelta(days=RETENTION_DAYS)
+
+    eligible = await (
+        await conn.execute(
+            "SELECT c.id FROM conversations c JOIN cohorts co ON co.id = c.cohort_id "
+            "WHERE co.ends_on < %s",
+            (cutoff,),
+        )
+    ).fetchall()
+    eligible_ids = [row[0] for row in eligible]
+
+    if not eligible_ids:
+        return {"deleted": 0, "skipped": 0}
+
+    with_escalations = await (
+        await conn.execute(
+            "SELECT DISTINCT m.conversation_id FROM messages m "
+            "JOIN safety_escalations se ON se.message_id = m.id "
+            "WHERE m.conversation_id = ANY(%s)",
+            (eligible_ids,),
+        )
+    ).fetchall()
+    skip_ids = {row[0] for row in with_escalations}
+
+    to_delete = [cid for cid in eligible_ids if cid not in skip_ids]
+    await _delete_conversations(conn, to_delete)
+
+    logger.warning(
+        "Retention sweep: deleted %d conversation(s) older than %d days (cohort end), "
+        "skipped %d with safety escalations attached",
+        len(to_delete),
+        RETENTION_DAYS,
+        len(skip_ids),
+    )
+
+    return {"deleted": len(to_delete), "skipped": len(skip_ids)}
+
+
+async def delete_team_data(conn, team_id: str) -> int:
+    """Explicit per-team deletion — a withdrawal or parent request. Unlike the routine
+    sweep, this deletes safety escalations too, since it's a conscious, logged action
+    about one specific team, not an automated age-based cleanup.
+    """
+    rows = await (
+        await conn.execute("SELECT id FROM conversations WHERE team_id = %s", (team_id,))
+    ).fetchall()
+    conversation_ids = [row[0] for row in rows]
+
+    await _delete_conversations(conn, conversation_ids)
+
+    logger.warning(
+        "Deleted all conversation data for team %s (%d conversation(s))",
+        team_id,
+        len(conversation_ids),
+    )
+
+    return len(conversation_ids)
