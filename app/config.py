@@ -26,9 +26,23 @@ class Settings(BaseSettings):
     pause_all: bool = False
     disabled_actions: str = ""
 
+    # Safety-escalation email (app/notifications.py). Plain SMTP, not a provider-specific
+    # API, so either a Gmail App Password or a dedicated transactional provider's SMTP
+    # credentials work with the same code — only these values change.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    escalation_notify_emails: str = ""
+
     @property
     def disabled_actions_set(self) -> set[str]:
         return {action.strip() for action in self.disabled_actions.split(",") if action.strip()}
+
+    @property
+    def escalation_notify_emails_list(self) -> list[str]:
+        return [email.strip() for email in self.escalation_notify_emails.split(",") if email.strip()]
 
 
 @lru_cache

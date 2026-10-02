@@ -98,6 +98,41 @@ async def test_precheck_never_coaches_a_safety_concern(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_precheck_flags_mature_content_without_escalating(monkeypatch):
+    response = _fake_json_response(
+        {
+            "safety_category": "none",
+            "content_flag": "mature_content",
+            "needs_coaching": False,
+            "coaching_tip": None,
+            "example_rewrite": None,
+        }
+    )
+    monkeypatch.setattr("app.moderation.get_client", lambda: _FakeClient(response))
+
+    result = await precheck_user_message("something unsuitable")
+
+    assert result.is_content_flagged
+    assert not result.is_safety_concern  # flagged, but not a safety escalation
+    assert result.needs_coaching is False
+
+
+@pytest.mark.anyio
+async def test_precheck_content_flag_defaults_to_none_when_absent(monkeypatch):
+    # A classifier response written before this field existed (or one that simply omits
+    # it) must not be treated as flagged.
+    response = _fake_json_response(
+        {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None}
+    )
+    monkeypatch.setattr("app.moderation.get_client", lambda: _FakeClient(response))
+
+    result = await precheck_user_message("a perfectly normal question")
+
+    assert not result.is_content_flagged
+    assert result.content_flag == "none"
+
+
+@pytest.mark.anyio
 async def test_precheck_fails_open_on_api_error(monkeypatch):
     monkeypatch.setattr("app.moderation.get_client", lambda: _FakeClient(raise_error=True))
 

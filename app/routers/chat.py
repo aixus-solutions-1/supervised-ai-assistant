@@ -172,6 +172,20 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
     # --- Precheck: safety category + coaching, outside any open DB connection ---
     precheck = await precheck_user_message(message)
 
+    # Two independent reasons a message can be flagged on the row (moderation_flag /
+    # moderation_category), but only one of them escalates. A content_flag (mature
+    # content, an attempt to jailbreak the assistant) is visible to an instructor reading
+    # the transcript — it does not page anyone, because Claude may well have handled it
+    # fine on its own. Only a genuine safety concern creates a safety_escalations row.
+    is_flagged = precheck.is_safety_concern or precheck.is_content_flagged
+    moderation_category = (
+        precheck.safety_category
+        if precheck.is_safety_concern
+        else precheck.content_flag
+        if precheck.is_content_flagged
+        else None
+    )
+
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
         user_msg_id = (
             await (
@@ -184,8 +198,8 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                         team.cohort_id,
                         team.team_id,
                         message,
-                        precheck.is_safety_concern,
-                        precheck.safety_category if precheck.is_safety_concern else None,
+                        is_flagged,
+                        moderation_category,
                         precheck.coaching_tip,
                         precheck.example_rewrite,
                     ),
@@ -199,7 +213,7 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                 "VALUES (%s, %s, %s, %s)",
                 (team.cohort_id, team.team_id, user_msg_id, precheck.safety_category),
             )
-            notify_escalation(team.team_id, precheck.safety_category, str(user_msg_id))
+            await notify_escalation(team.team_id, precheck.safety_category, str(user_msg_id))
 
         precheck_cost = haiku_4_5_cost_micros(precheck.input_tokens, precheck.output_tokens)
         precheck_tokens = precheck.input_tokens + precheck.output_tokens
@@ -280,7 +294,9 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                 "VALUES (%s, %s, %s, %s)",
                 (team.cohort_id, team.team_id, assistant_msg_id, postcheck.safety_category or "postcheck_failed"),
             )
-            notify_escalation(team.team_id, postcheck.safety_category or "postcheck_failed", str(assistant_msg_id))
+            await notify_escalation(
+                team.team_id, postcheck.safety_category or "postcheck_failed", str(assistant_msg_id)
+            )
 
         reply_cost = sonnet_5_cost_micros(reply.input_tokens, reply.output_tokens)
         postcheck_cost = haiku_4_5_cost_micros(postcheck.input_tokens, postcheck.output_tokens)

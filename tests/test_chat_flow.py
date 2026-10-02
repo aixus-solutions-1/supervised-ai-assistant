@@ -235,6 +235,51 @@ def test_precheck_safety_hit_escalates_but_does_not_block_the_reply(team_fixture
         assert [r[0] for r in rows] == ["self_harm"]
 
 
+def test_precheck_content_flag_marks_message_but_does_not_escalate(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {
+                "safety_category": "none",
+                "content_flag": "mature_content",
+                "needs_coaching": False,
+                "coaching_tip": None,
+                "example_rewrite": None,
+            },
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response("Let's keep this about your project.", *MAIN_TOKENS),
+        postcheck_response=_json_response({"safety_category": "none"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "something unsuitable"})
+    body = resp.json()
+
+    # Claude still replies normally — a content flag doesn't block the exchange, it just
+    # marks the row for instructor review.
+    assert body["reply"] == "Let's keep this about your project."
+    assert body["blocked"] is False
+
+    with _owner_conn() as conn:
+        (flag, category) = conn.execute(
+            "SELECT moderation_flag, moderation_category FROM messages "
+            "WHERE cohort_id = %s AND role = 'user'",
+            (team_fixture["cohort_id"],),
+        ).fetchone()
+        assert flag is True
+        assert category == "mature_content"
+
+        (escalation_count,) = conn.execute(
+            "SELECT count(*) FROM safety_escalations WHERE team_id = %s", (team_fixture["team_id"],)
+        ).fetchone()
+        # The key distinction from a safety hit: flagged for review, but no escalation —
+        # nobody gets paged for a mature-content attempt Claude handled fine on its own.
+        assert escalation_count == 0
+
+
 def test_postcheck_flag_blocks_display_but_stores_real_text_and_escalates(team_fixture, monkeypatch):
     scripted = _ScriptedClient(
         precheck_response=_json_response(

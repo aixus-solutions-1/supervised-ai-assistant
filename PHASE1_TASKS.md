@@ -31,6 +31,10 @@ re-consent calls, written compliance doc) is running in parallel, separately, pe
       M5/M7) — still open on Nicole's side: whatever the instructor folds into the live
       curriculum itself
 - [ ] Fresh Anthropic API key issued, **Console-level spend cap set**
+- [ ] **SMTP credentials configured** (`SMTP_HOST`/`SMTP_USERNAME`/`SMTP_PASSWORD`/
+      `ESCALATION_NOTIFY_EMAILS`) so safety escalations actually page the instructor and
+      coordinator — the code is built (M7), this is now purely a config step. See the
+      session notes for the two setup paths (Gmail App Password vs. a dedicated provider).
 
 None of Milestone 5 onward (real model calls, real student accounts) should go live before
 this list is checked off, even if the code is ready earlier.
@@ -235,12 +239,25 @@ override → unblocked) verified through real HTTP requests against the live dat
       happens alongside the reply, not instead of it. A postcheck flag **replaces what the
       student sees** with a generic message, while the real flagged text is still stored
       for instructor review.
-- [ ] **Still open:** real notification delivery. `app/notifications.py` only logs right
-      now — no SMTP/email service credential is configured yet. The `safety_escalations`
-      row always exists and is visible to the instructor review surface (M8) regardless,
-      but a crisis disclosure that only reaches a server log nobody is watching is not an
-      acceptable state to launch in. **This must be wired to a real channel before any real
-      student uses the system.**
+- [x] **Added per Nicole's request, after launch-planning questions surfaced a real gap**:
+      a `content_flag` on the precheck (`none`/`mature_content`/`inappropriate`),
+      independent of `safety_category`. This flags a message for instructor visibility
+      (`moderation_flag`/`moderation_category`, shown in transcript review) **without**
+      escalating — a mature-content request or jailbreak attempt that Claude handles fine
+      on its own shouldn't page anyone in real time, but it also shouldn't be invisible to
+      a reviewer unless they happen to read that exact transcript. Only `safety_category`
+      (the three crisis categories) still creates a `safety_escalations` row.
+- [x] **Real notification delivery, built**: `app/notifications.py` now sends email via
+      plain SMTP (not a provider-specific API), so either a Gmail App Password or a
+      dedicated transactional provider's SMTP credentials work with the same code — see
+      `.env.example` for the variables. The blocking SMTP call is offloaded via
+      `asyncio.to_thread` so it can't stall the event loop for other teams' concurrent
+      requests. Sending fails open (logged, never raised) — the `safety_escalations` row
+      is the source of truth regardless of whether the email goes out.
+      **Still open: Nicole has not yet configured SMTP_HOST/credentials in production.**
+      With them blank, escalations still log and still show up on `/admin/escalations`,
+      but nobody is paged — same gap as before, just now a config step instead of a
+      missing feature. **Do not launch to real students until these are set.**
 - [x] Escalation acknowledgment flow, logged (who saw it, when) — built in M8
       (`POST /admin/escalations/{id}/acknowledge`)
 
@@ -283,11 +300,11 @@ conversation, viewing a transcript shows messages *and* coaching tips *and* flag
 content *and* writes exactly one access-log row, the escalations inbox lists and
 acknowledges correctly, and the dashboard badge reflects the real unacknowledged count.
 
-**Still not wired to anything real:** this surface is where a human would *see* an
-escalation if they went looking, but M7's notification gap (`app/notifications.py` only
-logs) means nobody is actually prompted to go looking. M8 makes escalations visible;
-it doesn't make them noticed. That gap is still the thing to close before real students
-use this.
+**Update (post-M10):** `app/notifications.py` now sends real email on an escalation, not
+just a log line — see M7's updated notes. This surface and that notification are the same
+mechanism's two halves: M8 is where a human looks when prompted; the email is what prompts
+them. Both exist in code now; what's still outstanding is Nicole actually configuring
+SMTP credentials in the deployed environment.
 
 ## M9 — Retention & deletion — done
 *Depends on: M1.*
