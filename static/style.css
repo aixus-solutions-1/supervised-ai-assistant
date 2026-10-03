@@ -6,7 +6,7 @@
 
 body {
     font-family: system-ui, sans-serif;
-    max-width: 720px;
+    max-width: 960px;
     margin: 2rem auto;
     padding: 0 1rem;
 }
@@ -120,4 +120,92 @@ button {
 .escalation .message {
     white-space: pre-wrap;
     font-style: italic;
+}
+
+.chat-layout {
+    display: flex;
+    gap: 1.25rem;
+    align-items: flex-start;
+}
+
+.chat-column {
+    flex: 3;
+    min-width: 0; /* allow children to shrink below their content size instead of overflowing */
+}
+
+.artifacts-column {
+    flex: 2;
+    min-width: 0;
+    max-height: 80vh;
+    overflow-y: auto;
+    overflow-x: hidden; /* a long unwrapped code line must scroll inside its own <pre>,
+                            not stretch this column (and the whole page) wider than the
+                            viewport — min-width:0 alone doesn't stop that, since a
+                            descendant with overflow:visible can still poke through it */
+}
+
+.artifacts-column h2 {
+    margin-top: 0;
+    font-size: 1.1rem;
+}
+
+.empty-artifacts {
+    color: #777;
+    font-size: 0.9rem;
+}
+
+.artifact {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    margin-bottom: 1rem;
+    overflow: hidden;
+}
+
+.artifact-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #f3f3f3;
+    padding: 0.4rem 0.6rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.artifact-header .copy-btn {
+    padding: 0.15rem 0.6rem;
+    font-size: 0.8rem;
+    font-weight: normal;
+}
+
+.artifact pre {
+    margin: 0;
+    padding: 0.75rem;
+    overflow-x: auto;
+    background: #fafafa;
+}
+
+.artifact code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+    white-space: pre;
+}
+
+/* Side-by-side only above this width — stacked (chat, then artifacts) below it, since
+   there isn't room for a useful code panel next to the chat on a phone-width screen. */
+@media (max-width: 760px) {
+    .chat-layout {
+        flex-direction: column;
+        /* align-items: flex-start (set above for the row layout, so neither column is
+           stretched to match the other's height) applies to the CROSS axis — which is
+           width once flex-direction becomes column, not height. Left as flex-start here,
+           it lets each item size itself to its content's max-content width instead of
+           the container's width, which is exactly how a long code line in the panel
+           forced the whole page wider than the viewport. Reset to stretch so width
+           behaves normally again in column mode. */
+        align-items: stretch;
+    }
+
+    .artifacts-column {
+        max-height: none;
+    }
 }

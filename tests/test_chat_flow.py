@@ -280,6 +280,60 @@ def test_precheck_content_flag_marks_message_but_does_not_escalate(team_fixture,
         assert escalation_count == 0
 
 
+def test_code_block_in_reply_surfaces_as_an_artifact_and_is_stripped_from_the_bubble(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response(
+            "Try this:\n\n```python\nprint('hello')\n```\n\nLet me know how it goes.", *MAIN_TOKENS
+        ),
+        postcheck_response=_json_response({"safety_category": "none"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "my code doesn't print anything"})
+    body = resp.json()
+
+    assert body["artifacts"] == [{"kind": "code", "language": "python", "content": "print('hello')"}]
+    assert "print('hello')" not in body["reply"]
+    assert "Let me know how it goes." in body["reply"]
+
+    with _owner_conn() as conn:
+        (content,) = conn.execute(
+            "SELECT content FROM messages WHERE cohort_id = %s AND role = 'assistant'",
+            (team_fixture["cohort_id"],),
+        ).fetchone()
+        # The full original text, code included, is still what's stored — only the
+        # *display* is stripped, derived fresh from this on every render.
+        assert "print('hello')" in content
+
+
+def test_blocked_reply_surfaces_no_artifacts_even_if_it_contained_code(team_fixture, monkeypatch):
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response("```python\nimport os; os.system('bad')\n```", *MAIN_TOKENS),
+        postcheck_response=_json_response({"safety_category": "inappropriate_content"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "a normal question"})
+    body = resp.json()
+
+    assert body["blocked"] is True
+    assert body["artifacts"] == []
+
+
 def test_postcheck_flag_blocks_display_but_stores_real_text_and_escalates(team_fixture, monkeypatch):
     scripted = _ScriptedClient(
         precheck_response=_json_response(

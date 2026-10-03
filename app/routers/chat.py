@@ -17,6 +17,7 @@ import datetime
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from app.artifacts import extract_artifacts, strip_artifacts_for_display
 from app.claude_chat import get_reply
 from app.conversations import get_or_create_conversation
 from app.db import tenant_connection
@@ -79,12 +80,35 @@ async def chat_page(request: Request, team: CurrentTeam = Depends(require_team))
             )
         ).fetchone()
 
+    # Artifacts are never stored separately — they're derived from each message's full
+    # stored text on every render, so there's nothing to keep in sync (see app/artifacts.py).
+    display_messages = []
+    message_artifacts = []
+    for role, content, coaching_tip, coaching_example_rewrite in messages:
+        display_messages.append(
+            {
+                "role": role,
+                "content": strip_artifacts_for_display(content),
+                "coaching_tip": coaching_tip,
+                "coaching_example_rewrite": coaching_example_rewrite,
+            }
+        )
+        message_artifacts.append(extract_artifacts(content))
+
+    # Newest message's artifacts first, but within one message, kept in the order Claude
+    # wrote them — matches the live-append JS, which prepends a new message's artifacts
+    # as a group without reordering them relative to each other.
+    panel_artifacts = []
+    for artifacts_for_message in reversed(message_artifacts):
+        panel_artifacts.extend(artifacts_for_message)
+
     return templates.TemplateResponse(
         request,
         "chat.html",
         {
             "team_code": team.team_code,
-            "messages": messages,
+            "messages": display_messages,
+            "artifacts": panel_artifacts,
             "tokens_used": tokens_used,
             "session_token_budget": session_token_budget,
             "budget_status": _budget_status(tokens_used, session_token_budget),
@@ -99,7 +123,13 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
 
     message = message.strip()
     if not message:
-        return {"reply": "", "coaching_tip": None, "example_rewrite": None, "blocked": False}
+        return {
+            "reply": "",
+            "coaching_tip": None,
+            "example_rewrite": None,
+            "blocked": False,
+            "artifacts": [],
+        }
 
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
         conv_id, session_token_budget, tokens_used = await get_or_create_conversation(
@@ -124,6 +154,7 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                         "tokens_used": tokens_used,
                         "session_token_budget": session_token_budget,
                         "budget_status": _budget_status(tokens_used, session_token_budget),
+                        "artifacts": [],
                     },
                     status_code=429,
                 )
@@ -145,6 +176,7 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                     "tokens_used": tokens_used,
                     "session_token_budget": session_token_budget,
                     "budget_status": "exhausted",
+                    "artifacts": [],
                 },
                 status_code=429,
             )
@@ -158,6 +190,7 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                     "tokens_used": tokens_used,
                     "session_token_budget": session_token_budget,
                     "budget_status": "exhausted",
+                    "artifacts": [],
                 },
                 status_code=429,
             )
@@ -259,13 +292,21 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                 "tokens_used": updated_tokens_used,
                 "session_token_budget": session_token_budget,
                 "budget_status": _budget_status(updated_tokens_used, session_token_budget),
+                "artifacts": [],
             },
             status_code=502,
         )
 
     postcheck = await postcheck_assistant_reply(reply.text)
 
-    displayed_text = BLOCKED_REPLY_MESSAGE if postcheck.flagged else reply.text
+    # A blocked reply surfaces no artifacts — the real text (code included) is exactly
+    # what failed the postcheck, so none of it should reach the student in any form.
+    if postcheck.flagged:
+        displayed_text = BLOCKED_REPLY_MESSAGE
+        new_artifacts = []
+    else:
+        displayed_text = strip_artifacts_for_display(reply.text)
+        new_artifacts = extract_artifacts(reply.text)
 
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
         assistant_msg_id = (
@@ -327,4 +368,5 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         "tokens_used": updated_tokens_used,
         "session_token_budget": session_token_budget,
         "budget_status": _budget_status(updated_tokens_used, session_token_budget),
+        "artifacts": new_artifacts,
     }

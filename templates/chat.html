@@ -20,36 +20,57 @@
         <li>Your teacher can read everything you write here, same as the prompt log you'd hand in anyway.</li>
         <li>Your team has a limited number of tokens for today — use them on your real questions.</li>
         <li>Sometimes you'll see a tip about how to ask a clearer question — that's part of getting better at working with AI.</li>
+        <li>Code and pitch drafts show up in the panel on the side, not buried in the chat.</li>
         <li>If you ever feel unsafe or upset about anything, tell your teacher right away, not the AI.</li>
     </ul>
 </div>
 {% endif %}
 
-<div class="card">
-    <div id="messages">
-        {% for role, content, coaching_tip, coaching_example_rewrite in messages %}
-        <div class="message {{ role }}"><strong>{{ "You" if role == "user" else "Assistant" }}:</strong> {{ content }}</div>
-        {% if coaching_tip %}
-        <div class="coaching-tip">
-            <strong>Tip:</strong> {{ coaching_tip }}
-            {% if coaching_example_rewrite %}<br>Try something like: <em>{{ coaching_example_rewrite }}</em>{% endif %}
+<div class="chat-layout">
+    <div class="card chat-column">
+        <div id="messages">
+            {% for m in messages %}
+            <div class="message {{ m.role }}"><strong>{{ "You" if m.role == "user" else "Assistant" }}:</strong> {{ m.content }}</div>
+            {% if m.coaching_tip %}
+            <div class="coaching-tip">
+                <strong>Tip:</strong> {{ m.coaching_tip }}
+                {% if m.coaching_example_rewrite %}<br>Try something like: <em>{{ m.coaching_example_rewrite }}</em>{% endif %}
+            </div>
+            {% endif %}
+            {% endfor %}
         </div>
-        {% endif %}
-        {% endfor %}
+
+        <form id="chat-form">
+            <label>Ask about your bug or your pitch
+                <input type="text" id="message-input" autocomplete="off" required autofocus>
+            </label>
+            <button type="submit">Send</button>
+        </form>
     </div>
 
-    <form id="chat-form">
-        <label>Ask about your bug or your pitch
-            <input type="text" id="message-input" autocomplete="off" required autofocus>
-        </label>
-        <button type="submit">Send</button>
-    </form>
+    <div class="card artifacts-column">
+        <h2>Code &amp; pitch drafts</h2>
+        <div id="artifacts">
+            {% for artifact in artifacts %}
+            <div class="artifact">
+                <div class="artifact-header">
+                    <span>{{ "Pitch draft" if artifact.kind == "pitch" else artifact.language + " code" }}</span>
+                    <button type="button" class="copy-btn">Copy</button>
+                </div>
+                <pre><code>{{ artifact.content }}</code></pre>
+            </div>
+            {% else %}
+            <p class="empty-artifacts">Code and pitch drafts will show up here.</p>
+            {% endfor %}
+        </div>
+    </div>
 </div>
 
 <script>
 const form = document.getElementById('chat-form');
 const input = document.getElementById('message-input');
 const messagesEl = document.getElementById('messages');
+const artifactsEl = document.getElementById('artifacts');
 const tokensUsedEl = document.getElementById('tokens-used');
 const sessionBudgetEl = document.getElementById('session-budget');
 const budgetWarningEl = document.getElementById('budget-warning');
@@ -89,6 +110,48 @@ function insertCoachingTipBefore(referenceNode, tip, exampleRewrite) {
     messagesEl.insertBefore(div, referenceNode);
 }
 
+function copyArtifact(button) {
+    const text = button.closest('.artifact').querySelector('pre code').textContent;
+    navigator.clipboard.writeText(text).then(() => {
+        const original = button.textContent;
+        button.textContent = 'Copied!';
+        setTimeout(() => { button.textContent = original; }, 1500);
+    }).catch(() => {});
+}
+
+function prependArtifact(artifact) {
+    const empty = artifactsEl.querySelector('.empty-artifacts');
+    if (empty) empty.remove();
+
+    const div = document.createElement('div');
+    div.className = 'artifact';
+
+    const header = document.createElement('div');
+    header.className = 'artifact-header';
+    const label = document.createElement('span');
+    label.textContent = artifact.kind === 'pitch' ? 'Pitch draft' : artifact.language + ' code';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'copy-btn';
+    button.textContent = 'Copy';
+    button.addEventListener('click', () => copyArtifact(button));
+    header.appendChild(label);
+    header.appendChild(button);
+
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = artifact.content;
+    pre.appendChild(code);
+
+    div.appendChild(header);
+    div.appendChild(pre);
+    artifactsEl.insertBefore(div, artifactsEl.firstChild);
+}
+
+artifactsEl.querySelectorAll('.copy-btn').forEach((button) => {
+    button.addEventListener('click', () => copyArtifact(button));
+});
+
 form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = input.value.trim();
@@ -116,6 +179,13 @@ form.addEventListener('submit', async (e) => {
 
     if (data.coaching_tip) {
         insertCoachingTipBefore(thinkingEl, data.coaching_tip, data.example_rewrite);
+    }
+
+    if (data.artifacts && data.artifacts.length) {
+        // Reversed so the final visual order matches the order they appeared in the reply.
+        for (const artifact of data.artifacts.slice().reverse()) {
+            prependArtifact(artifact);
+        }
     }
 
     updateBudgetDisplay(data.tokens_used, data.session_token_budget, data.budget_status);

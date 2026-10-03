@@ -406,6 +406,48 @@ itself works, which nothing in this sandbox could exercise.
 
 ---
 
+## Post-M10 addition — artifacts panel for code and pitch drafts
+
+Not in the original milestone list — added after Nicole asked for it directly. A
+side-by-side panel (stacked below the chat on narrow screens) shows code and pitch-draft
+content pulled out of Claude's reply, instead of buried inline in the chat bubble.
+
+- **One mechanism covers both content types.** Both debugging code and pitch drafts use
+  the same fenced-code-block convention; a block tagged `pitch` is a pitch draft, any
+  other tag is code. `app/system_prompt.py` instructs Claude to use this convention and
+  not repeat fenced content in its regular reply text. `app/artifacts.py` extracts
+  fenced blocks (`extract_artifacts`) and replaces them with a short marker for the chat
+  bubble (`strip_artifacts_for_display`) — both derived fresh from the stored message
+  text on every render, never stored separately, so there's nothing to keep in sync.
+- **A blocked reply surfaces no artifacts.** If the postcheck flags a reply, the student
+  sees the generic blocked message and the panel gets nothing — the real text (code
+  included) is exactly what failed the check, so none of it reaches the student in any
+  form, consistent with M7's existing blocking behavior.
+- **A real CSS bug caught by actually resizing the browser, not just reading the code**:
+  a long, unwrapped line in a code block pushed the entire page wider than the viewport
+  on narrow screens. Root cause was two layers deep — `min-width: 0` on the flex item
+  wasn't enough because a descendant with default `overflow: visible` can still force
+  its ancestor's size regardless; and separately, `align-items: flex-start` (set for the
+  desktop row layout, so the two columns don't stretch to match each other's height)
+  silently flips meaning under the mobile media query's `flex-direction: column` — cross
+  axis becomes width instead of height, so the same rule that was harmless in row mode
+  stopped every item from stretching to the container's width in column mode. Fixed with
+  `overflow-x: hidden` on the panel column plus resetting `align-items: stretch` inside
+  the column-mode media query. Confirmed via actual viewport measurement
+  (`scrollWidth`/`clientWidth`), not just a visual screenshot — the bug was invisible in
+  a screenshot at the tested width and only showed up as a real number mismatch.
+- A second, smaller ordering inconsistency was also caught and fixed: a single reply
+  with multiple fenced blocks displayed them in reverse relative order on page load
+  (newest-first logic applied once too broadly) while a live send displayed them
+  correctly — both paths now agree: newest *message* first, original order preserved
+  *within* a message.
+
+9 new unit tests for extraction/stripping (`tests/test_artifacts.py`) plus 2 new
+integration tests confirming a code block survives the full HTTP round trip and that a
+blocked reply never leaks one (`tests/test_chat_flow.py`). 64/64 tests pass.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external
