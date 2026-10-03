@@ -23,6 +23,11 @@
 {% if delete_error %}
 <div class="card"><p class="error">Team code didn't match what you typed — nothing was deleted.</p></div>
 {% endif %}
+{% if team_name_error == "invalid" %}
+<div class="card"><p class="error">Team names can only use letters, numbers, hyphens, and underscores (up to 32 characters) — nothing was created.</p></div>
+{% elif team_name_error == "taken" %}
+<div class="card"><p class="error">That team name is already in use — pick another, or leave it blank to auto-generate one.</p></div>
+{% endif %}
 
 <div class="card">
     <h2>Retention</h2>
@@ -91,6 +96,7 @@
 
     <form method="post" action="/admin/teams">
         <input type="hidden" name="cohort_id" value="{{ cohort_id }}">
+        <input type="text" name="team_name" placeholder="team name (optional)" maxlength="32" style="width:10rem">
         <button type="submit">+ New team</button>
     </form>
 </div>

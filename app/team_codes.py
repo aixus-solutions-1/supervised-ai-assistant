@@ -6,6 +6,7 @@ hand-picked animal names.
 
 from __future__ import annotations
 
+import re
 import secrets
 
 from psycopg import AsyncConnection
@@ -15,6 +16,22 @@ _WORDS = [
     "MAPLE", "TIGER", "RIVER", "STORM", "GLADE", "AMBER", "QUARTZ", "SPARK",
     "HARBOR", "MEADOW", "GRANITE", "LAGOON", "SIERRA", "THISTLE", "ZEPHYR", "CANYON",
 ]
+
+# A custom team code is still something an 11-13 year old has to type correctly on the
+# login screen, so it's held to the same shape as an auto-generated one: no spaces, no
+# symbols that are easy to mistype or ambiguous out loud.
+_CUSTOM_CODE_RE = re.compile(r"^[A-Z0-9_-]{1,32}$")
+
+
+def normalize_custom_code(raw: str) -> str:
+    """Matches team_auth.py's login-side normalization (strip + uppercase) so a name
+    typed here is exactly what a student will need to type back later.
+    """
+    return raw.strip().upper()
+
+
+def is_valid_team_code(code: str) -> bool:
+    return bool(_CUSTOM_CODE_RE.fullmatch(code))
 
 
 async def generate_team_code(conn: AsyncConnection) -> str:

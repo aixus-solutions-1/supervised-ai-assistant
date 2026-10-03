@@ -6,6 +6,7 @@ can read children's conversations.
 
 from __future__ import annotations
 
+import psycopg
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
@@ -17,7 +18,7 @@ from app.killswitch import assert_action_allowed
 from app.rate_limit import is_locked_out, record_attempt
 from app.retention import delete_team_data, sweep_expired_conversations
 from app.sessions import ADMIN_COOKIE_MAX_AGE, ADMIN_COOKIE_NAME, create_admin_cookie
-from app.team_codes import generate_pin, generate_team_code
+from app.team_codes import generate_pin, generate_team_code, is_valid_team_code, normalize_custom_code
 from app.templates import templates
 
 router = APIRouter(prefix="/admin")
@@ -96,6 +97,7 @@ async def admin_dashboard(
     skipped: int | None = None,
     deleted_conversations: int | None = None,
     delete_error: int | None = None,
+    team_name_error: str | None = None,
 ):
     async with admin_connection() as conn:
         cohorts = await (
@@ -133,6 +135,7 @@ async def admin_dashboard(
             "skipped": skipped,
             "deleted_conversations": deleted_conversations,
             "delete_error": delete_error,
+            "team_name_error": team_name_error,
         },
     )
 
@@ -155,18 +158,44 @@ async def create_cohort(
 
 @router.post("/teams", response_class=HTMLResponse)
 async def create_team(
-    request: Request, cohort_id: str = Form(...), admin: CurrentAdmin = Depends(require_admin)
+    request: Request,
+    cohort_id: str = Form(...),
+    team_name: str = Form(""),
+    admin: CurrentAdmin = Depends(require_admin),
 ):
     assert_action_allowed("create_team")
+
+    # A blank name keeps the old auto-generated behavior; a name that's provided has to
+    # pass the same shape rules as an auto-generated code, since a student still has to
+    # type it back on the login screen.
+    custom_code = normalize_custom_code(team_name)
+    if custom_code and not is_valid_team_code(custom_code):
+        return RedirectResponse(url="/admin?team_name_error=invalid", status_code=303)
+
     pin = generate_pin()
     pin_hash = hash_secret(pin)
 
     async with admin_connection() as conn:
-        team_code = await generate_team_code(conn)
-        await conn.execute(
-            "INSERT INTO teams (cohort_id, team_code, pin_hash) VALUES (%s, %s, %s)",
-            (cohort_id, team_code, pin_hash),
-        )
+        if custom_code:
+            existing = await (
+                await conn.execute("SELECT 1 FROM teams WHERE team_code = %s", (custom_code,))
+            ).fetchone()
+            if existing is not None:
+                return RedirectResponse(url="/admin?team_name_error=taken", status_code=303)
+            team_code = custom_code
+        else:
+            team_code = await generate_team_code(conn)
+
+        try:
+            await conn.execute(
+                "INSERT INTO teams (cohort_id, team_code, pin_hash) VALUES (%s, %s, %s)",
+                (cohort_id, team_code, pin_hash),
+            )
+        except psycopg.errors.UniqueViolation:
+            # Belt-and-suspenders against the rare race between the check above and this
+            # insert — two near-simultaneous creations of the same name, not a concern the
+            # proactive check alone fully closes.
+            return RedirectResponse(url="/admin?team_name_error=taken", status_code=303)
 
     return templates.TemplateResponse(
         request, "team_created.html", {"admin": admin, "team_code": team_code, "pin": pin}
