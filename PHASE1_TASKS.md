@@ -480,8 +480,38 @@ automated test up to this point.
   itself, so a future change to either prompt can't silently reintroduce this.
 - 74/75 tests pass. The one remaining failure
   (`test_dashboard_shows_unacknowledged_escalation_count`) is unrelated — confirmed
-  present on `main` before this fix too — and is a separate, pre-existing bug in the admin
-  dashboard's escalation count display, not yet investigated.
+  present on `main` before this fix too.
+
+---
+
+## Post-M10 addition — dashboard escalation-count test failure, investigated
+
+Turned out not to be a dashboard bug: the unacknowledged-count query and template render
+correctly (verified directly by inserting a fresh escalation and confirming `/admin`
+rendered the right live count). The test failure was two things stacked:
+
+- **Dev-DB pollution.** A stray `safety_escalations` row (category `'none'`, never
+  acknowledged) was sitting in the local dev database — created during the live test
+  above, *before* the JSON-fence fix, when `postcheck.flagged` was wrongly `True` for a
+  perfectly fine reply. It inflated the real unacknowledged count past what the test's
+  fixture expected, so its hardcoded `assert "1 unacknowledged"` failed. Deleted the stray
+  row — not a code fix, just dev-environment cleanup.
+- **A real bug this surfaced**, in `app/routers/chat.py`: both the escalation row and the
+  stored message's `moderation_category` used `postcheck.safety_category or
+  "postcheck_failed"` to label a postcheck API failure distinctly from a real flagged
+  category. But `PostcheckResult.safety_category` defaults to the *string* `"none"` on
+  failure (see `app/moderation.py`), which is truthy — so that fallback never fired, and
+  every postcheck failure (API outage, timeout, or the pre-fix JSON-fence bug) got
+  mislabeled in the escalation inbox as category `"none"`, misleading an instructor into
+  reading it as "Haiku explicitly said no concern" rather than "we couldn't check and
+  blocked it to be safe." Fixed by checking `postcheck.failed` explicitly instead of
+  relying on the falsy-default trick.
+- Worth noting as a latent fragility, not changed here: the test itself asserts an exact
+  count (`"1 unacknowledged"`) against a shared local dev database rather than scoping its
+  query to the fixture's own cohort — any stray escalation row from manual testing will
+  break it again the same way. Flagging for whoever next touches this test.
+
+75/75 tests pass after the cleanup and fix.
 
 ---
 

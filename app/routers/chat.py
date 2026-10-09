@@ -308,6 +308,11 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         displayed_text = strip_artifacts_for_display(reply.text)
         new_artifacts = extract_artifacts(reply.text)
 
+    # postcheck.safety_category defaults to the string "none" on a failed check (see
+    # PostcheckResult in app/moderation.py), so it's never falsy — check .failed
+    # explicitly rather than `or "postcheck_failed"`, which never fired.
+    postcheck_category = "postcheck_failed" if postcheck.failed else postcheck.safety_category
+
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
         assistant_msg_id = (
             await (
@@ -323,7 +328,7 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
                         reply.input_tokens,
                         reply.output_tokens,
                         postcheck.flagged,
-                        postcheck.safety_category if postcheck.flagged else None,
+                        postcheck_category if postcheck.flagged else None,
                     ),
                 )
             ).fetchone()
@@ -333,11 +338,9 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
             await conn.execute(
                 "INSERT INTO safety_escalations (cohort_id, team_id, message_id, category) "
                 "VALUES (%s, %s, %s, %s)",
-                (team.cohort_id, team.team_id, assistant_msg_id, postcheck.safety_category or "postcheck_failed"),
+                (team.cohort_id, team.team_id, assistant_msg_id, postcheck_category),
             )
-            await notify_escalation(
-                team.team_id, postcheck.safety_category or "postcheck_failed", str(assistant_msg_id)
-            )
+            await notify_escalation(team.team_id, postcheck_category, str(assistant_msg_id))
 
         reply_cost = sonnet_5_cost_micros(reply.input_tokens, reply.output_tokens)
         postcheck_cost = haiku_4_5_cost_micros(postcheck.input_tokens, postcheck.output_tokens)
