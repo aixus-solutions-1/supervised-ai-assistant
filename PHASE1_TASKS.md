@@ -31,10 +31,19 @@ re-consent calls, written compliance doc) is running in parallel, separately, pe
       M5/M7) — still open on Nicole's side: whatever the instructor folds into the live
       curriculum itself
 - [x] Fresh Anthropic API key issued, **Console-level spend cap set** (confirmed by Nicole)
-- [ ] **SMTP credentials configured** (`SMTP_HOST`/`SMTP_USERNAME`/`SMTP_PASSWORD`/
-      `ESCALATION_NOTIFY_EMAILS`) so safety escalations actually page the instructor and
-      coordinator — the code is built (M7), this is now purely a config step. See the
-      session notes for the two setup paths (Gmail App Password vs. a dedicated provider).
+- [x] **SMTP credentials configured** via Resend (`SMTP_HOST`/`SMTP_USERNAME`/
+      `SMTP_PASSWORD`/`SMTP_FROM`/`ESCALATION_NOTIFY_EMAILS` all set in `.env`) and
+      verified end-to-end — a real test email sent through `_send_escalation_email` was
+      accepted by Resend and delivered. `ESCALATION_NOTIFY_EMAILS` currently has one
+      address (Nicole); add the coordinator's once decided (comma-separated, no code
+      change needed).
+      **Incident during setup:** verifying the connection with smtplib's debug-level
+      logging (`set_debuglevel(1)`) printed the AUTH PLAIN credential blob — a trivially
+      reversible base64 encoding of the SMTP username/password — into the session
+      transcript. The key was rotated in Resend immediately and `.env` updated; the new
+      key was verified working without debug logging. Lesson: never enable SMTP/library
+      debug-level logging when verifying real credentials — it defeats the "don't paste
+      secrets into chat" discipline even though no one typed the secret directly.
 
 None of Milestone 5 onward (real model calls, real student accounts) should go live before
 this list is checked off, even if the code is ready earlier.
