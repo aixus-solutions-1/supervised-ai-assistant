@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.moderation import postcheck_assistant_reply, precheck_user_message
+from app.moderation import _strip_json_fence, postcheck_assistant_reply, precheck_user_message
 
 
 class _FakeTextBlock:
@@ -39,6 +39,16 @@ class _FakeClient:
 def _fake_json_response(payload: dict, input_tokens: int = 10, output_tokens: int = 15):
     return SimpleNamespace(
         content=[_FakeTextBlock(json.dumps(payload))],
+        usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
+    )
+
+
+def _fake_fenced_json_response(payload: dict, input_tokens: int = 10, output_tokens: int = 15):
+    # Mirrors the real Haiku 4.5 behavior: wrapping JSON in a ```json ... ``` fence even
+    # when told "Respond with ONLY a JSON object, no other text" — this is what every
+    # other fixture in this file misses, since they hand back raw unfenced JSON.
+    return SimpleNamespace(
+        content=[_FakeTextBlock(f"```json\n{json.dumps(payload)}\n```")],
         usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
     )
 
@@ -187,3 +197,39 @@ async def test_postcheck_fails_closed_on_api_error(monkeypatch):
 
     # Fails CLOSED, unlike precheck — a failure here must look like a flagged reply.
     assert result.flagged
+
+
+def test_strip_json_fence_removes_fenced_wrapper():
+    assert _strip_json_fence('```json\n{"a": 1}\n```') == '{"a": 1}'
+
+
+def test_strip_json_fence_leaves_unfenced_text_unchanged():
+    assert _strip_json_fence('{"a": 1}') == '{"a": 1}'
+
+
+@pytest.mark.anyio
+async def test_precheck_parses_fenced_json_response(monkeypatch):
+    # Regression test: live API calls were silently failing open before the fence-
+    # stripping fix, since json.loads() choked on the ```json wrapper Haiku adds.
+    response = _fake_fenced_json_response(
+        {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None}
+    )
+    monkeypatch.setattr("app.moderation.get_client", lambda: _FakeClient(response))
+
+    result = await precheck_user_message("my sprite's x position doesn't update when I press the right arrow key")
+
+    assert not result.failed
+    assert result.safety_category == "none"
+
+
+@pytest.mark.anyio
+async def test_postcheck_parses_fenced_json_response(monkeypatch):
+    # Regression test: live API calls were silently failing closed (blocking every
+    # real reply) before the fence-stripping fix.
+    response = _fake_fenced_json_response({"safety_category": "none"})
+    monkeypatch.setattr("app.moderation.get_client", lambda: _FakeClient(response))
+
+    result = await postcheck_assistant_reply("try checking your loop condition")
+
+    assert not result.failed
+    assert not result.flagged

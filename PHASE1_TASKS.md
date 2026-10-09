@@ -30,7 +30,7 @@ re-consent calls, written compliance doc) is running in parallel, separately, pe
       one-time card shown before a team's first message, `templates/chat.html`, built in
       M5/M7) — still open on Nicole's side: whatever the instructor folds into the live
       curriculum itself
-- [ ] Fresh Anthropic API key issued, **Console-level spend cap set**
+- [x] Fresh Anthropic API key issued, **Console-level spend cap set** (confirmed by Nicole)
 - [ ] **SMTP credentials configured** (`SMTP_HOST`/`SMTP_USERNAME`/`SMTP_PASSWORD`/
       `ESCALATION_NOTIFY_EMAILS`) so safety escalations actually page the instructor and
       coordinator — the code is built (M7), this is now purely a config step. See the
@@ -188,8 +188,8 @@ one, and locked in with a test that confirms `app_user` still cannot touch
       *today's* conversation specifically (not the team's future-session default), writes a
       `budget_overrides` row with who/when/how much/why, and was verified end-to-end to
       actually unblock a team that had hit its session limit
-- [ ] Confirm Anthropic Console spend cap is set (Phase 0 item, cross-referenced here since
-      it's the actual outer backstop)
+- [x] Confirm Anthropic Console spend cap is set (Phase 0 item, cross-referenced here since
+      it's the actual outer backstop) — confirmed by Nicole
 
 **A real bug caught by actually exercising this end-to-end, not left latent:** the
 add-budget endpoint's `UPDATE` silently matched **zero rows** on first implementation — no
@@ -445,6 +445,43 @@ content pulled out of Claude's reply, instead of buried inline in the chat bubbl
 9 new unit tests for extraction/stripping (`tests/test_artifacts.py`) plus 2 new
 integration tests confirming a code block survives the full HTTP round trip and that a
 blocked reply never leaks one (`tests/test_chat_flow.py`). 64/64 tests pass.
+
+---
+
+## Post-M10 addition — live API test surfaces a critical moderation bug, now fixed
+
+The first real end-to-end test against the live Anthropic API (real key configured, real
+Sonnet/Haiku calls, not the mocked tests used throughout the build) found a bug severe
+enough that chat was effectively unusable against the real model, invisible in every
+automated test up to this point.
+
+- **The bug:** `app/moderation.py`'s precheck and postcheck both call Haiku 4.5 and
+  `json.loads()` its reply. Despite both system prompts explicitly saying "Respond with
+  ONLY a JSON object, no other text," the real model wraps its answer in a
+  ` ```json\n...\n``` ` markdown fence. Every real call was failing `json.loads()` as a
+  result.
+- **Why it was invisible until now:** the asymmetric fail-open/fail-closed design (by
+  intent — see the module docstring) meant this failure mode hid itself differently on
+  each side. Precheck fails open, so a parse failure silently dropped the coaching tip and
+  crisis-flag classification with no visible error. Postcheck fails closed, so a parse
+  failure blocked the display of every single real assistant reply — the chat feature
+  looked completely broken from a student's perspective, even though the underlying Sonnet
+  reply (confirmed via direct DB query) was fine. Every existing test in
+  `tests/test_moderation.py` used a mocked client returning raw, unfenced JSON — none of
+  them exercised real Haiku output formatting, so the fencing behavior was never caught
+  before a real key was in place.
+- **Fix:** `_strip_json_fence()` strips an optional wrapping code fence before parsing, used
+  at both call sites. Re-ran the live test afterward (same team, same question) and
+  confirmed a clean, unblocked reply with correct token counts; also re-tested the
+  precheck's coaching path with a deliberately vague prompt ("it doesn't work, please
+  help") and confirmed the coaching tip and example rewrite now come through correctly.
+- 4 new regression tests added (`tests/test_moderation.py`): a fenced-response fixture
+  used for both precheck and postcheck, plus direct unit tests of `_strip_json_fence`
+  itself, so a future change to either prompt can't silently reintroduce this.
+- 74/75 tests pass. The one remaining failure
+  (`test_dashboard_shows_unacknowledged_escalation_count`) is unrelated — confirmed
+  present on `main` before this fix too — and is a separate, pre-existing bug in the admin
+  dashboard's escalation count display, not yet investigated.
 
 ---
 

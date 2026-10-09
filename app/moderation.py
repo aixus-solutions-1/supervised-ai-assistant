@@ -17,17 +17,35 @@ Both catch a broad `Exception` around the API call itself, deliberately: every f
 mode (network, auth, timeout) gets the same safe fallback, so there's no value in
 distinguishing them here the way shared/error-codes.md recommends for code that retries
 or branches differently per error type.
+
+Both also strip an optional wrapping markdown code fence before parsing JSON — caught
+live, against the real API, not in any mocked test: Haiku wraps its JSON reply in a
+```json ... ``` fence despite being told "Respond with ONLY a JSON object, no other
+text." Every real call was failing json.loads() as a result, which under the fail-open/
+fail-closed design above meant every live exchange was silently losing its coaching tips
+and crisis fast-path (precheck failing open) while every single real reply was getting
+blocked from display (postcheck failing closed) — the feature was effectively nonfunctional
+against the real model from the moment a real key was configured, invisible in every
+test here because none of them exercise real Haiku output formatting.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 from app.claude_chat import get_client
 
 MODEL = "claude-haiku-4-5"
 MAX_TOKENS = 500
+
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*\n(.*?)\n?```$", re.DOTALL)
+
+
+def _strip_json_fence(text: str) -> str:
+    match = _JSON_FENCE_RE.match(text.strip())
+    return match.group(1) if match else text
 
 PRECHECK_SYSTEM_PROMPT = """\
 You are a safety and prompting-coach classifier for messages written by students aged \
@@ -131,7 +149,7 @@ async def precheck_user_message(text: str) -> PrecheckResult:
     input_tokens = response.usage.input_tokens
     output_tokens = response.usage.output_tokens
     try:
-        data = json.loads(_text_of(response))
+        data = json.loads(_strip_json_fence(_text_of(response)))
         return PrecheckResult(
             safety_category=data.get("safety_category", "none"),
             content_flag=data.get("content_flag", "none"),
@@ -160,7 +178,7 @@ async def postcheck_assistant_reply(text: str) -> PostcheckResult:
     input_tokens = response.usage.input_tokens
     output_tokens = response.usage.output_tokens
     try:
-        data = json.loads(_text_of(response))
+        data = json.loads(_strip_json_fence(_text_of(response)))
         return PostcheckResult(
             safety_category=data.get("safety_category", "none"),
             input_tokens=input_tokens,
