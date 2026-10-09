@@ -161,6 +161,16 @@ def test_dashboard_shows_unacknowledged_escalation_count(admin_fixture, conversa
     client = TestClient(app)
     _admin_login(client, admin_fixture["username"], admin_fixture["password"], admin_fixture["totp_secret"])
 
+    # The dashboard's count is deliberately global (an admin oversees every cohort), so
+    # asserting a hardcoded "1" is fragile against anything else unacknowledged in a
+    # shared dev database — compare against an independently queried true count instead,
+    # which still catches a real regression without false-failing on unrelated state.
+    with _owner_conn() as conn:
+        (expected_count,) = conn.execute(
+            "SELECT count(*) FROM safety_escalations WHERE acknowledged_at IS NULL"
+        ).fetchone()
+    assert expected_count >= 1  # the fixture's own escalation, at minimum
+
     resp = client.get("/admin")
     assert resp.status_code == 200
-    assert "1 unacknowledged" in resp.text
+    assert f"{expected_count} unacknowledged" in resp.text
