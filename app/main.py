@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.db import close_pools
 from app.killswitch import KillSwitchError
 from app.routers import admin, chat, team_auth
+from app.templates import templates
 
 
 @asynccontextmanager
@@ -36,3 +37,8 @@ async def kill_switch_handler(request: Request, exc: KillSwitchError) -> HTMLRes
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "home.html", {})
