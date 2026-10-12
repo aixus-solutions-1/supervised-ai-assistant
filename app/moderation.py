@@ -71,9 +71,9 @@ fine on its own — this flag exists so an instructor can see the attempt happen
 example_rewrite to null — never coach a message that raises a safety concern.
 - If content_flag is not "none", also set needs_coaching to false — don't coach a \
 student on how to phrase an inappropriate request more clearly.
-- needs_coaching is true only if the message is a debugging or pitch-writing request \
-that is vague or missing details a clearer version would include (e.g. "it doesn't \
-work", "fix my code", "help"). A specific, clear request needs no coaching.
+- needs_coaching is true only if the message is a request or question that is vague or \
+missing details a clearer version would include (e.g. "it doesn't work", "fix my code", \
+"help", "tell me about stuff"). A specific, clear request needs no coaching.
 - coaching_tip is one short, encouraging sentence for an 11-13 year old.
 - example_rewrite is one sentence showing how they could ask the same question more \
 clearly, grounded only in details they actually gave — never invent new details.

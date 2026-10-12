@@ -524,6 +524,51 @@ rendered the right live count). The test failure was two things stacked:
 
 ---
 
+## Post-M10 addition — broadened scope + live web app previews
+
+First real cohort usage (the DAHEI Fall 2026 Bootcamp cohort, created this session)
+surfaced that the original scope was too narrow: `app/system_prompt.py` told Claude to
+help with "exactly two things" (debugging, pitch-writing) and to "gently redirect" away
+from anything else — blocking normal kid curiosity ("why do volcanoes erupt?") that has
+nothing to do with safety. That redirect behavior lived entirely in the system prompt,
+not in `app/moderation.py` — the moderation pipeline only ever checked safety/content
+appropriateness, never topic, so broadening scope required no moderation changes.
+
+- **System prompt rewritten**: still exactly as safety-constrained (no personal info, AI
+  disclosure, teacher visibility, crisis handling, age-appropriate content), but no longer
+  redirects away from topics merely unrelated to the student's project — only away from
+  content unsuitable for the age group. Added HTML/CSS/JavaScript alongside
+  Scratch/Python/MIT App Inventor as a supported project language.
+- **`app/moderation.py`**: broadened the precheck's `needs_coaching` rule from
+  "debugging or pitch-writing request" to any vague request — matches the widened scope.
+- **New artifact kind: `webapp`.** A fenced block tagged `html`/`htm` is now rendered as a
+  *live, runnable* preview, not just a read-only code block — "test and refine" for a web
+  app, the same experience as Claude.ai's artifacts. The system prompt instructs Claude to
+  put one complete, self-contained HTML document (inline `<style>`/`<script>`) in a single
+  `html` fenced block when the student's project should actually run.
+- **Security design, flagged and confirmed before building** (per this file's own
+  "never hallucinate/skip a security consideration" standard): the preview renders in a
+  sandboxed `<iframe sandbox="allow-scripts allow-modals" referrerpolicy="no-referrer"
+  srcdoc="...">`. `allow-scripts` lets the student's JS run; `allow-modals` was added after
+  testing showed a bare `allow-scripts` sandbox silently swallows `alert()`/`confirm()`/
+  `prompt()`, which would confuse a beginner whose tutorial-style code relies on them.
+  **`allow-same-origin` is deliberately never included** — combining it with
+  `allow-scripts` is the well-known sandbox-escape pattern that lets framed content reach
+  the parent page's origin (cookies, localStorage, the admin/team session). Without it,
+  the srcdoc document runs in a unique opaque origin that cannot read anything from the
+  real app regardless of what the student's (or the model's) code tries to do. Verified by
+  confirming the rendered page contains `sandbox="allow-scripts allow-modals"` and does
+  *not* contain `allow-same-origin` (`tests/test_chat_flow.py`).
+- Verified live against the real API (not just mocked tests): a real request for "a
+  button that shows a random cat fact" produced a correctly single-block, self-contained
+  HTML/CSS/JS document, classified as `webapp`, and rendered as a working sandboxed
+  preview; a deliberately off-topic question ("why do volcanoes erupt?") was answered
+  directly instead of redirected.
+- 7 new tests (`tests/test_artifacts.py`, `tests/test_chat_flow.py`). 79/79 tests pass.
+- Homepage/UI redesign explicitly deferred — next, after capabilities.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external

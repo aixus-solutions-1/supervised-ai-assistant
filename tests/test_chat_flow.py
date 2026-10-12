@@ -313,7 +313,35 @@ def test_code_block_in_reply_surfaces_as_an_artifact_and_is_stripped_from_the_bu
         assert "print('hello')" in content
 
 
-def test_blocked_reply_surfaces_no_artifacts_even_if_it_contained_code(team_fixture, monkeypatch):
+def test_html_block_surfaces_as_webapp_and_renders_a_sandboxed_preview(team_fixture, monkeypatch):
+    html_doc = "<!doctype html>\n<html><body><button onclick=\"alert('hi')\">Click</button></body></html>"
+    scripted = _ScriptedClient(
+        precheck_response=_json_response(
+            {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},
+            *PRECHECK_TOKENS,
+        ),
+        main_response=_text_response(
+            f"Here's your page:\n\n```html\n{html_doc}\n```\n\nTry clicking the button.", *MAIN_TOKENS
+        ),
+        postcheck_response=_json_response({"safety_category": "none"}, *POSTCHECK_TOKENS),
+    )
+    _patch_client(monkeypatch, scripted)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    resp = client.post("/chat/send", data={"message": "can you build me a button"})
+    body = resp.json()
+    assert body["artifacts"] == [{"kind": "webapp", "language": "html", "content": html_doc}]
+
+    # The GET page (server-rendered from stored messages) must render a sandboxed iframe
+    # — allow-scripts so the student's page runs, but never allow-same-origin alongside
+    # it, which would let the preview reach the chat session's cookies/storage.
+    page = client.get("/chat")
+    assert 'sandbox="allow-scripts allow-modals"' in page.text
+    assert "allow-same-origin" not in page.text
+    assert "srcdoc=" in page.text
+    assert "Web app" in page.text
     scripted = _ScriptedClient(
         precheck_response=_json_response(
             {"safety_category": "none", "needs_coaching": False, "coaching_tip": None, "example_rewrite": None},

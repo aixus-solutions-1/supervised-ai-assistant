@@ -21,6 +21,22 @@ def test_extracts_a_pitch_draft_as_its_own_kind():
     assert artifacts[0]["content"] == "Our app helps you learn faster."
 
 
+def test_extracts_an_html_block_as_webapp_kind():
+    text = "```html\n<!doctype html>\n<html><body>Hi</body></html>\n```"
+    artifacts = extract_artifacts(text)
+
+    assert len(artifacts) == 1
+    assert artifacts[0]["kind"] == "webapp"
+    assert artifacts[0]["language"] == "html"
+
+
+def test_extracts_an_htm_block_as_webapp_kind_too():
+    text = "```htm\n<p>hi</p>\n```"
+    artifacts = extract_artifacts(text)
+
+    assert artifacts[0]["kind"] == "webapp"
+
+
 def test_extracts_multiple_blocks_in_order():
     text = "First:\n```python\na = 1\n```\nThen:\n```javascript\nlet b = 2;\n```"
     artifacts = extract_artifacts(text)
@@ -61,6 +77,14 @@ def test_strip_labels_a_pitch_block_distinctly():
 
     assert "pitch draft" in stripped
     assert "Our app helps you learn faster." not in stripped
+
+
+def test_strip_labels_an_html_block_as_web_app():
+    text = "```html\n<!doctype html>\n<html></html>\n```"
+    stripped = strip_artifacts_for_display(text)
+
+    assert "web app" in stripped
+    assert "<html></html>" not in stripped
 
 
 def test_strip_with_no_fenced_blocks_returns_text_unchanged():

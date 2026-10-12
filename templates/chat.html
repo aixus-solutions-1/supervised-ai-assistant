@@ -15,7 +15,7 @@
 <div class="card explainer">
     <h2>Before you start</h2>
     <ul>
-        <li>This assistant helps with two things: fixing bugs in your project and making your pitch better.</li>
+        <li>This assistant helps with your project — fixing bugs, making your pitch better, building a web app, or exploring ideas and questions related to what you're working on.</li>
         <li>It's an AI, not a person — it can be wrong, so check its suggestions before you use them.</li>
         <li>Your teacher can read everything you write here, same as the prompt log you'd hand in anyway.</li>
         <li>Your team has a limited number of tokens for today — use them on your real questions.</li>
@@ -41,7 +41,7 @@
         </div>
 
         <form id="chat-form">
-            <label>Ask about your bug or your pitch
+            <label>What are you working on? Ask about your code, your pitch, or something you want to explore
                 <input type="text" id="message-input" autocomplete="off" required autofocus>
             </label>
             <button type="submit">Send</button>
@@ -49,18 +49,26 @@
     </div>
 
     <div class="card artifacts-column">
-        <h2>Code &amp; pitch drafts</h2>
+        <h2>Code, pitch drafts &amp; web app previews</h2>
         <div id="artifacts">
             {% for artifact in artifacts %}
             <div class="artifact">
                 <div class="artifact-header">
-                    <span>{{ "Pitch draft" if artifact.kind == "pitch" else artifact.language + " code" }}</span>
+                    <span>{{ "Pitch draft" if artifact.kind == "pitch" else ("Web app" if artifact.kind == "webapp" else artifact.language + " code") }}</span>
                     <button type="button" class="copy-btn">Copy</button>
                 </div>
+                {% if artifact.kind == "webapp" %}
+                <iframe class="artifact-preview" sandbox="allow-scripts allow-modals" referrerpolicy="no-referrer" srcdoc="{{ artifact.content }}"></iframe>
+                <details class="artifact-code">
+                    <summary>View code</summary>
+                    <pre><code>{{ artifact.content }}</code></pre>
+                </details>
+                {% else %}
                 <pre><code>{{ artifact.content }}</code></pre>
+                {% endif %}
             </div>
             {% else %}
-            <p class="empty-artifacts">Code and pitch drafts will show up here.</p>
+            <p class="empty-artifacts">Code, pitch drafts, and web app previews will show up here.</p>
             {% endfor %}
         </div>
     </div>
@@ -119,6 +127,12 @@ function copyArtifact(button) {
     }).catch(() => {});
 }
 
+function labelFor(artifact) {
+    if (artifact.kind === 'pitch') return 'Pitch draft';
+    if (artifact.kind === 'webapp') return 'Web app';
+    return artifact.language + ' code';
+}
+
 function prependArtifact(artifact) {
     const empty = artifactsEl.querySelector('.empty-artifacts');
     if (empty) empty.remove();
@@ -129,7 +143,7 @@ function prependArtifact(artifact) {
     const header = document.createElement('div');
     header.className = 'artifact-header';
     const label = document.createElement('span');
-    label.textContent = artifact.kind === 'pitch' ? 'Pitch draft' : artifact.language + ' code';
+    label.textContent = labelFor(artifact);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'copy-btn';
@@ -137,14 +151,38 @@ function prependArtifact(artifact) {
     button.addEventListener('click', () => copyArtifact(button));
     header.appendChild(label);
     header.appendChild(button);
-
-    const pre = document.createElement('pre');
-    const code = document.createElement('code');
-    code.textContent = artifact.content;
-    pre.appendChild(code);
-
     div.appendChild(header);
-    div.appendChild(pre);
+
+    if (artifact.kind === 'webapp') {
+        const iframe = document.createElement('iframe');
+        iframe.className = 'artifact-preview';
+        iframe.setAttribute('sandbox', 'allow-scripts allow-modals');
+        iframe.setAttribute('referrerpolicy', 'no-referrer');
+        // Set as a property, not an attribute string — this is DOM assignment, not HTML
+        // parsing of concatenated text, so there's no injection risk even though
+        // artifact.content is untrusted, model-generated markup.
+        iframe.srcdoc = artifact.content;
+        div.appendChild(iframe);
+
+        const details = document.createElement('details');
+        details.className = 'artifact-code';
+        const summary = document.createElement('summary');
+        summary.textContent = 'View code';
+        details.appendChild(summary);
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.textContent = artifact.content;
+        pre.appendChild(code);
+        details.appendChild(pre);
+        div.appendChild(details);
+    } else {
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.textContent = artifact.content;
+        pre.appendChild(code);
+        div.appendChild(pre);
+    }
+
     artifactsEl.insertBefore(div, artifactsEl.firstChild);
 }
 
