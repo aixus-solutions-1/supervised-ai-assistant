@@ -646,6 +646,50 @@ artifact feature added after that value was chosen).
 
 ---
 
+## Post-M11 fix — diagnosed real Falcons complaints: budget exhaustion + perceived quality
+
+Nicole reported "running out of tokens too soon" and output quality worse than normal
+Claude. Pulled Falcons' actual transcript and token accounting from the deployed database
+rather than guessing — both turned out to be real, with direct evidence:
+
+- **Quality**: 5 of their real replies had `output_tokens` at exactly 1024 — the old
+  `max_tokens` ceiling from the fix above, hit *before* that fix had deployed. A truncated
+  mid-script reply with no closing code fence reads exactly like "worse than Claude
+  normally is," because it genuinely was an incomplete reply. Confirmed resolved: their
+  later replies in the same session, sent after the fix deployed, completed naturally
+  (1238/1978/2712 output tokens, `stop_reason: end_turn`).
+- **Budget**: their daily pool had already been bumped once (20,000 → 50,000) and they'd
+  still used 53,787 — blocked. Root cause wasn't runaway Claude costs (the whole day's
+  usage, ~75,000 tokens across two threads, cost $0.25 by `usage_ledger` — the real
+  dollar safety net, `teams.budget_cap_micros`, was nowhere close): it's that every
+  message in a thread resends the *entire* prior conversation, including every earlier
+  full HTML/CSS/JS draft. One real thread showed input tokens climbing from under 900 to
+  over 7,600 across 8 iterative refinement turns on a single web app — cost compounding
+  with every revision regardless of how simple the actual ask was.
+- **Fixes**:
+  1. Raised the default daily budget from 20,000 to 100,000
+     (`migrations/0013_raise_default_daily_budget.sql`), applied to the column default
+     and to existing teams (none had been customized yet). Justified directly from real
+     cost data — the token cap was far more conservative than the actual dollar risk
+     warranted.
+  2. **Context trimming**: when building the history resent to Claude, every message
+     keeps its full text *except* its fenced code/pitch/webapp blocks, which get replaced
+     with the same short marker already used for the chat bubble display (M9's
+     `strip_artifacts_for_display`) — for every message except the single most recent
+     one, which stays fully intact. Claude still sees the whole natural-language
+     conversation and the exact current code; what it loses is verbatim access to
+     superseded drafts, which remain fully visible to the student in the artifacts panel
+     and the stored transcript, just not re-billed every subsequent turn. Verified live
+     against the real API: a 3-turn iterative build-and-refine session grew by ~650
+     tokens on the second turn (the first draft entering context) and then only ~85 on
+     the third, instead of compounding — confirms the fix flattens cost growth instead of
+     letting it climb linearly with every revision.
+- 1 new regression test (`tests/test_chat_flow.py`) locks in that an older message's
+  artifact is stripped from resent history while the immediately-preceding one stays
+  intact. 89/89 tests pass.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external

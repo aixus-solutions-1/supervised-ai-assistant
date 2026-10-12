@@ -443,6 +443,68 @@ def test_send_message_blocked_when_session_budget_exhausted(team_fixture, monkey
     assert not called["value"]
 
 
+def test_older_messages_have_code_stripped_from_resent_history(team_fixture, monkeypatch):
+    """Regression test for the real Falcons usage that showed input tokens climbing from
+    under 1,000 to over 7,000 across 8 turns refining one web app: only the single most
+    recent message should keep its full fenced-block content when resent as context on
+    the next turn — everything older gets the same stripped marker already used for the
+    chat bubble display.
+    """
+    captured_main_messages = []
+
+    class _CapturingClient:
+        def __init__(self, main_text):
+            self._main_text = main_text
+            self.messages = SimpleNamespace(create=self._create)
+
+        async def _create(self, **kwargs):
+            system = kwargs.get("system", "")
+            if "prompting-coach" in system:
+                return _json_response(
+                    {
+                        "safety_category": "none",
+                        "needs_coaching": False,
+                        "coaching_tip": None,
+                        "example_rewrite": None,
+                    },
+                    *PRECHECK_TOKENS,
+                )
+            if "safety classifier for an AI assistant's replies" in system:
+                return _json_response({"safety_category": "none"}, *POSTCHECK_TOKENS)
+            captured_main_messages.append(kwargs["messages"])
+            return _text_response(self._main_text, *MAIN_TOKENS)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
+
+    def _send(message: str, reply_text: str):
+        with _owner_conn() as conn:
+            conn.execute(
+                "UPDATE messages SET created_at = created_at - interval '10 seconds' "
+                "WHERE team_id = %s AND role = 'user'",
+                (team_fixture["team_id"],),
+            )
+        monkeypatch.setattr("app.claude_chat.get_client", lambda: _CapturingClient(reply_text))
+        monkeypatch.setattr("app.moderation.get_client", lambda: _CapturingClient(reply_text))
+        resp = client.post(f"/chat/{conv_id}/send", data={"message": message})
+        assert resp.status_code == 200, resp.text
+
+    _send("build me a counter app", "First draft:\n\n```html\n<html>v1</html>\n```\n\nTry it!")
+    _send("make the button bigger", "Updated:\n\n```html\n<html>v2</html>\n```\n\nBigger now.")
+    _send("change the color to blue", "Updated again:\n\n```html\n<html>v3</html>\n```\n\nBlue now.")
+
+    # The third call's history includes both prior assistant replies (v1 and v2) as
+    # context. v1 (two turns old) must be stripped; v2 (the immediately preceding
+    # message) must still be fully present.
+    third_call_history = captured_main_messages[-1]
+    assistant_contents = [m["content"] for m in third_call_history if m["role"] == "assistant"]
+    assert len(assistant_contents) == 2
+    assert "<html>v1</html>" not in assistant_contents[0]
+    assert "web app" in assistant_contents[0]  # the stripped marker, not the code itself
+    assert "<html>v2</html>" in assistant_contents[1]
+
+
 def test_send_message_blocked_by_kill_switch(team_fixture, monkeypatch):
     monkeypatch.setenv("PAUSE_ALL", "true")
     get_settings.cache_clear()

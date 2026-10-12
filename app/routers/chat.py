@@ -334,7 +334,24 @@ async def send_message(
         )
 
     # --- Main reply + postcheck, outside any open DB connection ---
-    history = [{"role": role, "content": content} for role, content in prior_rows]
+    # Older messages have their fenced code/pitch/webapp blocks stripped before being
+    # resent as context — only the single most recent message keeps its full content.
+    # Without this, an iterative "build a web app, then refine it" thread resends every
+    # earlier draft in full on every turn: real Falcons usage showed input tokens growing
+    # from under 1,000 to over 7,000 across 8 turns refining one web app, well before the
+    # output itself got any more useful. Claude still sees the full natural-language
+    # conversation (requirements, feedback, its own explanations) and the exact current
+    # code (the most recent message) — what it loses is verbatim access to superseded
+    # drafts, which are still visible to the student in the artifacts panel and the
+    # stored transcript, just not re-billed on every subsequent turn.
+    last_index = len(prior_rows) - 1
+    history = [
+        {
+            "role": role,
+            "content": content if i == last_index else strip_artifacts_for_display(content),
+        }
+        for i, (role, content) in enumerate(prior_rows)
+    ]
     history.append({"role": "user", "content": message})
 
     try:
