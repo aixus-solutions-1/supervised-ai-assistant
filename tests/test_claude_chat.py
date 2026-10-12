@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.claude_chat import get_reply
+from app.claude_chat import MAX_RESPONSE_TOKENS, get_reply
 
 
 class _FakeTextBlock:
@@ -73,3 +73,18 @@ async def test_get_reply_passes_history_and_model(monkeypatch):
     assert fake_client.messages.captured_kwargs["messages"] == history
     assert fake_client.messages.captured_kwargs["model"] == "claude-sonnet-5"
     assert "system" in fake_client.messages.captured_kwargs
+
+
+@pytest.mark.anyio
+async def test_max_tokens_is_generous_enough_for_a_complete_webapp_artifact(monkeypatch):
+    # Regression test: a live request for a modest to-do-list web app hit the old 1024
+    # ceiling mid-script (stop_reason "max_tokens", no closing code fence) — the artifact
+    # panel got nothing even though a real reply was generated and billed. Confirmed
+    # against the real API that 4096 finishes a small-to-medium web app comfortably.
+    fake_client = _FakeClient(_fake_response("ok", 1, 1))
+    monkeypatch.setattr("app.claude_chat.get_client", lambda: fake_client)
+
+    await get_reply([{"role": "user", "content": "build me a web app"}])
+
+    assert fake_client.messages.captured_kwargs["max_tokens"] == MAX_RESPONSE_TOKENS
+    assert MAX_RESPONSE_TOKENS >= 4096

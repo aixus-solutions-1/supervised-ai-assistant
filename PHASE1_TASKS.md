@@ -621,6 +621,31 @@ start a new chat for a different topic while keeping an older one around.
 
 ---
 
+## Post-M11 fix — web app replies were silently truncated mid-script
+
+Nicole reported real usage symptoms: "the chat keeps ending before a web app is built
+and does not show the finished web app in the viewer." Root cause: `app/claude_chat.py`'s
+`MAX_RESPONSE_TOKENS` was still 1024, sized back when replies were short debugging
+snippets — too low for a complete, self-contained HTML/CSS/JS document (the webapp
+artifact feature added after that value was chosen).
+
+- Reproduced directly against the real API before changing anything: a request for a
+  modest to-do-list app came back with `stop_reason: "max_tokens"`, cut off mid-`<script>`
+  with no closing code fence. Since `app/artifacts.py`'s fence regex requires a closing
+  ` ``` `, a truncated block silently produces *zero* artifacts even though a real reply
+  was generated and billed — exactly the reported symptom, and worse, real spend for
+  nothing shown.
+- Raised to 4096, confirmed against the real API: same request now returns
+  `stop_reason: "end_turn"`, a complete document, and a correctly extracted artifact —
+  comfortably short of the SDK's non-streaming timeout guard (no stream/timeout error).
+- Verified end-to-end through the actual app (not just the raw API call) with the exact
+  reported scenario.
+- 1 new regression test (`tests/test_claude_chat.py`) locks in `max_tokens >= 4096` so
+  this can't silently regress if the value is ever "optimized" back down without
+  re-checking against a real webapp-sized reply. 88/88 tests pass.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external

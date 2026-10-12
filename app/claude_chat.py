@@ -4,8 +4,15 @@ Non-streaming: a reply has to pass the safety postcheck (app/moderation.py) befo
 student ever sees it, so there's no benefit to streaming tokens live to the browser only
 to potentially retract them — see PHASE1_TASKS.md M7 for that trade-off (this replaced
 M5's token-streaming approach once M7's safety requirement made it moot).
-max_tokens is small enough (1024) that this comfortably fits the SDK's non-streaming
-timeout guard without needing `.stream()`.
+
+max_tokens was originally 1024, sized for short debugging snippets — too low once the
+webapp artifact feature (M11-ish) started asking for a complete, self-contained HTML
+document. A live request for a modest to-do-list app hit max_tokens mid-script (stop_reason
+"max_tokens", no closing code fence), so the artifact panel silently got nothing even
+though a real reply was generated and billed. Raised to 4096, confirmed against the real
+API that this comfortably finishes a small-to-medium web app and still returns well short
+of the SDK's non-streaming timeout guard (stop_reason "end_turn", not a timeout/stream
+error).
 """
 
 from __future__ import annotations
@@ -18,7 +25,7 @@ from app.config import get_settings
 from app.system_prompt import SYSTEM_PROMPT
 
 MODEL = "claude-sonnet-5"
-MAX_RESPONSE_TOKENS = 1024
+MAX_RESPONSE_TOKENS = 4096
 
 _client: anthropic.AsyncAnthropic | None = None
 
