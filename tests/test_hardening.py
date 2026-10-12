@@ -39,6 +39,8 @@ def team_fixture():
     yield {"cohort_id": cohort_id, "team_id": team_id, "team_code": "HARDENTEST1", "pin": "1234"}
 
     with _owner_conn() as conn:
+        conn.execute("DELETE FROM budget_overrides WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("DELETE FROM team_daily_budgets WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM usage_ledger WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM messages WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM conversations WHERE cohort_id = %s", (cohort_id,))
@@ -112,16 +114,23 @@ def _login(client: TestClient, team_code: str, pin: str) -> None:
     assert resp.status_code == 303, resp.text
 
 
+def _default_conversation_id(client: TestClient) -> str:
+    resp = client.get("/chat", follow_redirects=False)
+    assert resp.status_code == 303, resp.text
+    return resp.headers["location"].rsplit("/", 1)[-1]
+
+
 def test_second_rapid_message_is_rate_limited(team_fixture, monkeypatch):
     _patch_client(monkeypatch, _ScriptedClient())
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    first = client.post("/chat/send", data={"message": "first question"})
+    first = client.post(f"/chat/{conv_id}/send", data={"message": "first question"})
     assert first.status_code == 200
 
-    second = client.post("/chat/send", data={"message": "second question, right away"})
+    second = client.post(f"/chat/{conv_id}/send", data={"message": "second question, right away"})
     assert second.status_code == 429
     assert "moment" in second.json()["reply"].lower()
 
@@ -131,8 +140,9 @@ def test_message_allowed_after_cooldown_elapses(team_fixture, monkeypatch):
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    first = client.post("/chat/send", data={"message": "first question"})
+    first = client.post(f"/chat/{conv_id}/send", data={"message": "first question"})
     assert first.status_code == 200
 
     # Backdate the just-sent message past the cooldown window instead of sleeping.
@@ -143,7 +153,7 @@ def test_message_allowed_after_cooldown_elapses(team_fixture, monkeypatch):
             (team_fixture["team_id"],),
         )
 
-    second = client.post("/chat/send", data={"message": "second question, later"})
+    second = client.post(f"/chat/{conv_id}/send", data={"message": "second question, later"})
     assert second.status_code == 200
 
 
@@ -152,8 +162,9 @@ def test_anthropic_failure_degrades_to_friendly_message(team_fixture, monkeypatc
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "a question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "a question"})
     assert resp.status_code == 502
     body = resp.json()
     assert "try again" in body["reply"].lower()
@@ -178,7 +189,8 @@ def test_non_api_error_during_reply_also_degrades_gracefully(team_fixture, monke
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "a question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "a question"})
     assert resp.status_code == 502
     assert "try again" in resp.json()["reply"].lower()

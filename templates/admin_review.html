@@ -7,14 +7,14 @@
 
     <table>
         <thead>
-            <tr><th>Cohort</th><th>Team</th><th>Session</th><th>Started</th><th>Messages</th><th>Flagged</th><th></th></tr>
+            <tr><th>Cohort</th><th>Team</th><th>Chat</th><th>Started</th><th>Messages</th><th>Flagged</th><th></th></tr>
         </thead>
         <tbody>
-        {% for conv_id, cohort_label, team_code, session_label, started_at, tokens_used, message_count, flagged_count in conversations %}
+        {% for conv_id, cohort_label, team_code, title, started_at, tokens_used, message_count, flagged_count in conversations %}
             <tr>
                 <td>{{ cohort_label }}</td>
                 <td>{{ team_code }}</td>
-                <td>{{ session_label }}</td>
+                <td>{{ title or "Untitled chat" }}</td>
                 <td>{{ started_at.strftime("%Y-%m-%d %H:%M") }}</td>
                 <td>{{ message_count }}</td>
                 <td>{% if flagged_count %}<strong>{{ flagged_count }}</strong>{% else %}0{% endif %}</td>

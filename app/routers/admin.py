@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.auth import hash_secret, verify_secret, verify_totp_code
-from app.conversations import get_or_create_conversation
+from app.conversations import get_or_create_daily_budget
 from app.db import admin_connection
 from app.dependencies import CurrentAdmin, require_admin
 from app.killswitch import assert_action_allowed
@@ -251,18 +251,19 @@ async def add_budget(
             return RedirectResponse(url="/admin", status_code=303)
         cohort_id = team_row[0]
 
-        # Targets *today's* session, not the team's future-session default — an instructor
-        # granting a top-up mid-session shouldn't silently change every session after it.
-        conv_id, _, _ = await get_or_create_conversation(conn, cohort_id, team_id)
+        # Targets *today's* shared budget pool, not the team's future-day default — an
+        # instructor granting a top-up mid-session shouldn't silently change every day
+        # after it. Shared across every chat thread the team has open today (M11).
+        budget_id, _, _ = await get_or_create_daily_budget(conn, cohort_id, team_id)
 
         await conn.execute(
-            "UPDATE conversations SET session_token_budget = session_token_budget + %s WHERE id = %s",
-            (tokens, conv_id),
+            "UPDATE team_daily_budgets SET session_token_budget = session_token_budget + %s WHERE id = %s",
+            (tokens, budget_id),
         )
         await conn.execute(
-            "INSERT INTO budget_overrides (cohort_id, team_id, conversation_id, admin_id, "
+            "INSERT INTO budget_overrides (cohort_id, team_id, team_daily_budget_id, admin_id, "
             "tokens_added, reason) VALUES (%s, %s, %s, %s, %s, %s)",
-            (cohort_id, team_id, conv_id, admin.admin_id, tokens, reason.strip() or None),
+            (cohort_id, team_id, budget_id, admin.admin_id, tokens, reason.strip() or None),
         )
 
     return RedirectResponse(url="/admin", status_code=303)
@@ -282,7 +283,7 @@ async def review_list(request: Request, page: int = 1, admin: CurrentAdmin = Dep
         conversations = await (
             await conn.execute(
                 """
-                SELECT c.id, co.label, t.team_code, c.session_label, c.started_at, c.tokens_used,
+                SELECT c.id, co.label, t.team_code, c.title, c.started_at, c.tokens_used,
                        (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count,
                        (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id
                             AND m.moderation_flag) AS flagged_count
@@ -318,7 +319,7 @@ async def review_transcript(
         header = await (
             await conn.execute(
                 """
-                SELECT co.label, t.team_code, c.session_label, c.started_at
+                SELECT co.label, t.team_code, c.title, c.session_label, c.started_at
                 FROM conversations c
                 JOIN cohorts co ON co.id = c.cohort_id
                 JOIN teams t ON t.id = c.team_id
@@ -347,7 +348,7 @@ async def review_transcript(
             (admin.admin_id, conversation_id),
         )
 
-    cohort_label, team_code, session_label, started_at = header
+    cohort_label, team_code, title, session_label, started_at = header
 
     return templates.TemplateResponse(
         request,
@@ -356,6 +357,7 @@ async def review_transcript(
             "admin": admin,
             "cohort_label": cohort_label,
             "team_code": team_code,
+            "title": title,
             "session_label": session_label,
             "started_at": started_at,
             "messages": messages,

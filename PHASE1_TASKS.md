@@ -569,6 +569,52 @@ appropriateness, never topic, so broadening scope required no moderation changes
 
 ---
 
+## M11 — Multiple chat threads per team + shared daily budget
+
+First real cohort use surfaced another gap: a team could only ever have one open chat
+("one conversation per team per calendar day" — the original M5/M6 design). No way to
+start a new chat for a different topic while keeping an older one around.
+
+- **Split two concerns that used to be one row.** `conversations` is now purely a named
+  message thread (a `title` column, no day-uniqueness constraint — a team can have as
+  many as they want, and can return to an old one on a later day). A new
+  `team_daily_budgets` table (`migrations/0010_multiple_conversations.sql`) is the thing
+  that actually resets daily and is shared: one row per (team, calendar day), used no
+  matter which thread a message is posted to. Starting a new chat for a different topic
+  doesn't buy a team more total AI spend — recommended and confirmed with Nicole before
+  building, since it's the one design choice that could have quietly defeated the
+  existing per-day safety cap.
+- **Routes**: `GET /chat` resolves to the team's most-recently-active thread (or creates
+  a first one) and redirects; `GET /chat/{conversation_id}` opens a specific thread, 404s
+  if it doesn't belong to the team; `POST /chat/new` starts another thread; sending now
+  posts to `/chat/{conversation_id}/send`. A chat-switcher menu lists every thread,
+  newest-activity-first, with a "+ New chat" form.
+- **Admin's "add budget" override** now targets today's shared `team_daily_budgets` row
+  (via `team_daily_budget_id`, replacing `budget_overrides.conversation_id`) instead of a
+  single conversation's budget column — consistent with the shared-pool model.
+- **Two bugs caught by actually running this, not by reading the code:**
+  1. Forgot `GRANT DELETE` on the new table (`migrations/0011`) — the exact M6 lesson
+     repeating itself: a `FOR ALL` RLS policy without the matching grant means Postgres
+     silently deletes zero rows, no error. Caught by the retention test suite.
+  2. The chat-switcher's "currently open" marking compared a UUID object (from the DB)
+     against the route's string path parameter with `==`, which is always `False` for
+     that type mismatch — every thread looked unselected regardless of which one was
+     open. Caught by actually loading the page and reading the rendered HTML, not by the
+     unit tests (none asserted on the `current` class). Fixed and locked in with a
+     regression test (`tests/test_multiple_conversations.py`).
+- **Layout**: chat and the artifacts/preview panel are now stacked top-to-bottom instead
+  of side-by-side, at Nicole's request — full page width available to each instead of a
+  narrower side column.
+- Deployed to the Railway test instance: pending migrations applied directly against the
+  owner connection (not via `scripts/migrate.py`, which also refreshes the `app_user`/
+  `app_admin` role passwords on every run — doing that against the live deployment would
+  have silently broken its already-configured `DATABASE_URL_APP`/`DATABASE_URL_ADMIN`).
+- 11 new tests (`tests/test_multiple_conversations.py`, plus updates across
+  `tests/test_budget.py`, `tests/test_chat_flow.py`, `tests/test_hardening.py` for the
+  new routes/schema). 85/85 tests pass.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external

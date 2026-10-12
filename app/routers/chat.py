@@ -8,18 +8,29 @@ safety + prompting-coach pipeline (M7):
 Every real token spent — precheck, main reply, postcheck — is folded into the same
 budget meter the student sees, so "tokens used" stays honest about what the system
 actually costs, not just the visible half of it.
+
+A team can have several named chat threads (see app/conversations.py and
+migrations/0010_multiple_conversations.sql) — the budget check/increment always targets
+today's *shared* team_daily_budgets row, regardless of which thread a message is posted
+to, so starting a new chat for a different topic never buys more total AI spend.
 """
 
 from __future__ import annotations
 
 import datetime
 
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.artifacts import extract_artifacts, strip_artifacts_for_display
 from app.claude_chat import get_reply
-from app.conversations import get_or_create_conversation
+from app.conversations import (
+    create_conversation,
+    get_conversation_owned_by_team,
+    get_default_conversation_id,
+    get_or_create_daily_budget,
+    list_conversations,
+)
 from app.db import tenant_connection
 from app.dependencies import CurrentTeam, require_team
 from app.killswitch import assert_action_allowed
@@ -57,10 +68,31 @@ def _budget_status(tokens_used: int, session_token_budget: int) -> str:
     return "ok"
 
 
-@router.get("/chat", response_class=HTMLResponse)
-async def chat_page(request: Request, team: CurrentTeam = Depends(require_team)):
+@router.get("/chat")
+async def chat_redirect(team: CurrentTeam = Depends(require_team)):
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
-        conv_id, session_token_budget, tokens_used = await get_or_create_conversation(
+        conv_id = await get_default_conversation_id(conn, team.cohort_id, team.team_id)
+    return RedirectResponse(url=f"/chat/{conv_id}", status_code=303)
+
+
+@router.post("/chat/new")
+async def new_chat(title: str = Form(""), team: CurrentTeam = Depends(require_team)):
+    assert_action_allowed("send_message")
+    async with tenant_connection(team.cohort_id, team.team_id) as conn:
+        conv_id = await create_conversation(conn, team.cohort_id, team.team_id, title.strip() or None)
+    return RedirectResponse(url=f"/chat/{conv_id}", status_code=303)
+
+
+@router.get("/chat/{conversation_id}", response_class=HTMLResponse)
+async def chat_page(request: Request, conversation_id: str, team: CurrentTeam = Depends(require_team)):
+    async with tenant_connection(team.cohort_id, team.team_id) as conn:
+        conversation = await get_conversation_owned_by_team(
+            conn, team.cohort_id, team.team_id, conversation_id
+        )
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="No such chat")
+
+        _, session_token_budget, tokens_used = await get_or_create_daily_budget(
             conn, team.cohort_id, team.team_id
         )
 
@@ -68,15 +100,16 @@ async def chat_page(request: Request, team: CurrentTeam = Depends(require_team))
             await conn.execute(
                 "SELECT role, content, coaching_tip, coaching_example_rewrite "
                 "FROM messages WHERE conversation_id = %s ORDER BY created_at",
-                (conv_id,),
+                (conversation_id,),
             )
         ).fetchall()
 
-        any_other_conversation = await (
+        conversations = await list_conversations(conn, team.cohort_id, team.team_id)
+
+        any_message_ever = await (
             await conn.execute(
-                "SELECT 1 FROM conversations WHERE cohort_id = %s AND team_id = %s "
-                "AND id != %s LIMIT 1",
-                (team.cohort_id, team.team_id, conv_id),
+                "SELECT 1 FROM messages WHERE cohort_id = %s AND team_id = %s LIMIT 1",
+                (team.cohort_id, team.team_id),
             )
         ).fetchone()
 
@@ -107,18 +140,26 @@ async def chat_page(request: Request, team: CurrentTeam = Depends(require_team))
         "chat.html",
         {
             "team_code": team.team_code,
+            "conversation_id": conversation_id,
+            "conversation_title": conversation[1],
+            "conversations": [
+                {"id": c[0], "title": c[1], "is_current": str(c[0]) == conversation_id}
+                for c in conversations
+            ],
             "messages": display_messages,
             "artifacts": panel_artifacts,
             "tokens_used": tokens_used,
             "session_token_budget": session_token_budget,
             "budget_status": _budget_status(tokens_used, session_token_budget),
-            "is_first_session": any_other_conversation is None,
+            "is_first_session": any_message_ever is None,
         },
     )
 
 
-@router.post("/chat/send")
-async def send_message(message: str = Form(...), team: CurrentTeam = Depends(require_team)):
+@router.post("/chat/{conversation_id}/send")
+async def send_message(
+    conversation_id: str, message: str = Form(...), team: CurrentTeam = Depends(require_team)
+):
     assert_action_allowed("send_message")
 
     message = message.strip()
@@ -132,7 +173,14 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         }
 
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
-        conv_id, session_token_budget, tokens_used = await get_or_create_conversation(
+        conversation = await get_conversation_owned_by_team(
+            conn, team.cohort_id, team.team_id, conversation_id
+        )
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="No such chat")
+        conv_id = conversation_id
+
+        budget_id, session_token_budget, tokens_used = await get_or_create_daily_budget(
             conn, team.cohort_id, team.team_id
         )
 
@@ -250,6 +298,13 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
 
         precheck_cost = haiku_4_5_cost_micros(precheck.input_tokens, precheck.output_tokens)
         precheck_tokens = precheck.input_tokens + precheck.output_tokens
+        # Today's *shared* pool (team_daily_budgets) is what actually gates sending —
+        # conversations.tokens_used is kept too, purely as a per-thread stat for the
+        # admin review list, and never read for budget decisions.
+        await conn.execute(
+            "UPDATE team_daily_budgets SET tokens_used = tokens_used + %s WHERE id = %s",
+            (precheck_tokens, budget_id),
+        )
         await conn.execute(
             "UPDATE conversations SET tokens_used = tokens_used + %s WHERE id = %s",
             (precheck_tokens, conv_id),
@@ -347,6 +402,10 @@ async def send_message(message: str = Form(...), team: CurrentTeam = Depends(req
         total_cost = reply_cost + postcheck_cost
         total_tokens = reply.input_tokens + reply.output_tokens + postcheck.input_tokens + postcheck.output_tokens
 
+        await conn.execute(
+            "UPDATE team_daily_budgets SET tokens_used = tokens_used + %s WHERE id = %s",
+            (total_tokens, budget_id),
+        )
         await conn.execute(
             "UPDATE conversations SET tokens_used = tokens_used + %s WHERE id = %s",
             (total_tokens, conv_id),

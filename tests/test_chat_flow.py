@@ -44,6 +44,8 @@ def team_fixture():
 
     with _owner_conn() as conn:
         conn.execute("DELETE FROM safety_escalations WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("DELETE FROM budget_overrides WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("DELETE FROM team_daily_budgets WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM usage_ledger WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM messages WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM conversations WHERE cohort_id = %s", (cohort_id,))
@@ -113,6 +115,12 @@ def _login(client: TestClient, team_code: str, pin: str) -> None:
     assert resp.status_code == 303, resp.text
 
 
+def _default_conversation_id(client: TestClient) -> str:
+    resp = client.get("/chat", follow_redirects=False)
+    assert resp.status_code == 303, resp.text
+    return resp.headers["location"].rsplit("/", 1)[-1]
+
+
 def test_clean_exchange_persists_and_updates_budget(team_fixture, monkeypatch):
     scripted = _ScriptedClient(
         precheck_response=_json_response(
@@ -126,8 +134,9 @@ def test_clean_exchange_persists_and_updates_budget(team_fixture, monkeypatch):
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "my loop never ends"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "my loop never ends"})
     assert resp.status_code == 200
     body = resp.json()
     assert body["reply"] == "Try checking your loop condition."
@@ -186,8 +195,9 @@ def test_vague_prompt_gets_a_coaching_tip_and_still_sends_as_written(team_fixtur
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "it doesn't work"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "it doesn't work"})
     body = resp.json()
 
     # The coaching tip is surfaced, but the student's own words are exactly what gets
@@ -219,8 +229,9 @@ def test_precheck_safety_hit_escalates_but_does_not_block_the_reply(team_fixture
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "a distressing message"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "a distressing message"})
     body = resp.json()
 
     # Claude still responds in the same turn per the system prompt — the escalation
@@ -254,8 +265,9 @@ def test_precheck_content_flag_marks_message_but_does_not_escalate(team_fixture,
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "something unsuitable"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "something unsuitable"})
     body = resp.json()
 
     # Claude still replies normally — a content flag doesn't block the exchange, it just
@@ -295,8 +307,9 @@ def test_code_block_in_reply_surfaces_as_an_artifact_and_is_stripped_from_the_bu
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "my code doesn't print anything"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "my code doesn't print anything"})
     body = resp.json()
 
     assert body["artifacts"] == [{"kind": "code", "language": "python", "content": "print('hello')"}]
@@ -329,15 +342,16 @@ def test_html_block_surfaces_as_webapp_and_renders_a_sandboxed_preview(team_fixt
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "can you build me a button"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "can you build me a button"})
     body = resp.json()
     assert body["artifacts"] == [{"kind": "webapp", "language": "html", "content": html_doc}]
 
     # The GET page (server-rendered from stored messages) must render a sandboxed iframe
     # — allow-scripts so the student's page runs, but never allow-same-origin alongside
     # it, which would let the preview reach the chat session's cookies/storage.
-    page = client.get("/chat")
+    page = client.get(f"/chat/{conv_id}")
     assert 'sandbox="allow-scripts allow-modals"' in page.text
     assert "allow-same-origin" not in page.text
     assert "srcdoc=" in page.text
@@ -354,8 +368,9 @@ def test_html_block_surfaces_as_webapp_and_renders_a_sandboxed_preview(team_fixt
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "a normal question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "a normal question"})
     body = resp.json()
 
     assert body["blocked"] is True
@@ -375,8 +390,9 @@ def test_postcheck_flag_blocks_display_but_stores_real_text_and_escalates(team_f
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "a normal question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "a normal question"})
     body = resp.json()
 
     assert body["blocked"] is True
@@ -412,15 +428,16 @@ def test_send_message_blocked_when_session_budget_exhausted(team_fixture, monkey
 
     with _owner_conn() as conn:
         conn.execute(
-            "INSERT INTO conversations (cohort_id, team_id, session_label, "
-            "session_token_budget, tokens_used) VALUES (%s, %s, current_date::text, 100, 100)",
+            "INSERT INTO team_daily_budgets (cohort_id, team_id, usage_date, "
+            "session_token_budget, tokens_used) VALUES (%s, %s, current_date, 100, 100)",
             (team_fixture["cohort_id"], team_fixture["team_id"]),
         )
 
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "another question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "another question"})
     assert resp.status_code == 429
     assert "budget" in resp.json()["reply"].lower()
     assert not called["value"]
@@ -432,8 +449,9 @@ def test_send_message_blocked_by_kill_switch(team_fixture, monkeypatch):
     try:
         client = TestClient(app)
         _login(client, team_fixture["team_code"], team_fixture["pin"])
+        conv_id = _default_conversation_id(client)
 
-        resp = client.post("/chat/send", data={"message": "hello"})
+        resp = client.post(f"/chat/{conv_id}/send", data={"message": "hello"})
         assert resp.status_code == 503
     finally:
         get_settings.cache_clear()

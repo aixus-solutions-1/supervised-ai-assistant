@@ -42,11 +42,31 @@ async def _delete_conversations(conn, conversation_ids: list) -> None:
     await conn.execute(
         "DELETE FROM instructor_access_log WHERE conversation_id = ANY(%s)", (conversation_ids,)
     )
-    await conn.execute(
-        "DELETE FROM budget_overrides WHERE conversation_id = ANY(%s)", (conversation_ids,)
-    )
     await conn.execute("DELETE FROM messages WHERE conversation_id = ANY(%s)", (conversation_ids,))
     await conn.execute("DELETE FROM conversations WHERE id = ANY(%s)", (conversation_ids,))
+
+
+async def _delete_team_daily_budgets_by_cohort(conn, cohort_ids: list) -> None:
+    # team_daily_budgets (M11: shared daily budget pool, see migrations/0010) is keyed by
+    # cohort_id/team_id/date, not by conversation_id, so it's cleaned up independently of
+    # _delete_conversations rather than alongside it.
+    if not cohort_ids:
+        return
+    await conn.execute(
+        "DELETE FROM budget_overrides WHERE team_daily_budget_id IN "
+        "(SELECT id FROM team_daily_budgets WHERE cohort_id = ANY(%s))",
+        (cohort_ids,),
+    )
+    await conn.execute("DELETE FROM team_daily_budgets WHERE cohort_id = ANY(%s)", (cohort_ids,))
+
+
+async def _delete_team_daily_budgets_by_team(conn, team_id: str) -> None:
+    await conn.execute(
+        "DELETE FROM budget_overrides WHERE team_daily_budget_id IN "
+        "(SELECT id FROM team_daily_budgets WHERE team_id = %s)",
+        (team_id,),
+    )
+    await conn.execute("DELETE FROM team_daily_budgets WHERE team_id = %s", (team_id,))
 
 
 async def sweep_expired_conversations(conn) -> dict:
@@ -55,6 +75,12 @@ async def sweep_expired_conversations(conn) -> dict:
     deleted and how many were skipped because a safety escalation is attached.
     """
     cutoff = datetime.date.today() - datetime.timedelta(days=RETENTION_DAYS)
+
+    expired_cohorts = await (
+        await conn.execute("SELECT id FROM cohorts WHERE ends_on < %s", (cutoff,))
+    ).fetchall()
+    expired_cohort_ids = [row[0] for row in expired_cohorts]
+    await _delete_team_daily_budgets_by_cohort(conn, expired_cohort_ids)
 
     eligible = await (
         await conn.execute(
@@ -103,6 +129,7 @@ async def delete_team_data(conn, team_id: str) -> int:
     conversation_ids = [row[0] for row in rows]
 
     await _delete_conversations(conn, conversation_ids)
+    await _delete_team_daily_budgets_by_team(conn, team_id)
 
     logger.warning(
         "Deleted all conversation data for team %s (%d conversation(s))",

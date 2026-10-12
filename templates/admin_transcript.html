@@ -3,7 +3,7 @@
 {% block content %}
 <div class="card">
     <h1>{{ team_code }} — {{ cohort_label }}</h1>
-    <p>Session: {{ session_label }} (started {{ started_at.strftime("%Y-%m-%d %H:%M") }})</p>
+    <p>Chat: {{ title or "Untitled chat" }} (started {{ session_label }} {{ started_at.strftime("%Y-%m-%d %H:%M") }})</p>
     <p><a href="/admin/review">&larr; Back to all transcripts</a></p>
     <p class="budget">This view was just logged to the instructor access log.</p>
 </div>

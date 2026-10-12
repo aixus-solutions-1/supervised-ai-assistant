@@ -38,6 +38,7 @@ def team_fixture():
 
     with _owner_conn() as conn:
         conn.execute("DELETE FROM budget_overrides WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("DELETE FROM team_daily_budgets WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM usage_ledger WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM messages WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM conversations WHERE cohort_id = %s", (cohort_id,))
@@ -134,6 +135,12 @@ def _team_login(client: TestClient, team_code: str, pin: str) -> None:
     assert resp.status_code == 303, resp.text
 
 
+def _default_conversation_id(client: TestClient) -> str:
+    resp = client.get("/chat", follow_redirects=False)
+    assert resp.status_code == 303, resp.text
+    return resp.headers["location"].rsplit("/", 1)[-1]
+
+
 def _admin_login(client: TestClient, username: str, password: str, totp_secret: str) -> None:
     code = pyotp.TOTP(totp_secret).now()
     resp = client.post(
@@ -147,8 +154,8 @@ def _admin_login(client: TestClient, username: str, password: str, totp_secret: 
 def test_response_reports_warning_status_above_threshold(team_fixture, monkeypatch):
     with _owner_conn() as conn:
         conn.execute(
-            "INSERT INTO conversations (cohort_id, team_id, session_label, "
-            "session_token_budget, tokens_used) VALUES (%s, %s, current_date::text, 100, 70)",
+            "INSERT INTO team_daily_budgets (cohort_id, team_id, usage_date, "
+            "session_token_budget, tokens_used) VALUES (%s, %s, current_date, 100, 70)",
             (team_fixture["cohort_id"], team_fixture["team_id"]),
         )
 
@@ -158,8 +165,9 @@ def test_response_reports_warning_status_above_threshold(team_fixture, monkeypat
 
     client = TestClient(app)
     _team_login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "another question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "another question"})
     body = resp.json()
     assert body["tokens_used"] == 79
     assert body["session_token_budget"] == 100
@@ -169,8 +177,8 @@ def test_response_reports_warning_status_above_threshold(team_fixture, monkeypat
 def test_response_reports_ok_status_below_threshold(team_fixture, monkeypatch):
     with _owner_conn() as conn:
         conn.execute(
-            "INSERT INTO conversations (cohort_id, team_id, session_label, "
-            "session_token_budget, tokens_used) VALUES (%s, %s, current_date::text, 1000, 0)",
+            "INSERT INTO team_daily_budgets (cohort_id, team_id, usage_date, "
+            "session_token_budget, tokens_used) VALUES (%s, %s, current_date, 1000, 0)",
             (team_fixture["cohort_id"], team_fixture["team_id"]),
         )
 
@@ -179,8 +187,9 @@ def test_response_reports_ok_status_below_threshold(team_fixture, monkeypatch):
 
     client = TestClient(app)
     _team_login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
 
-    resp = client.post("/chat/send", data={"message": "a question"})
+    resp = client.post(f"/chat/{conv_id}/send", data={"message": "a question"})
     body = resp.json()
     assert body["budget_status"] == "ok"
 
@@ -188,8 +197,8 @@ def test_response_reports_ok_status_below_threshold(team_fixture, monkeypatch):
 def test_admin_add_budget_unblocks_an_exhausted_team(team_fixture, admin_fixture, monkeypatch):
     with _owner_conn() as conn:
         conn.execute(
-            "INSERT INTO conversations (cohort_id, team_id, session_label, "
-            "session_token_budget, tokens_used) VALUES (%s, %s, current_date::text, 100, 100)",
+            "INSERT INTO team_daily_budgets (cohort_id, team_id, usage_date, "
+            "session_token_budget, tokens_used) VALUES (%s, %s, current_date, 100, 100)",
             (team_fixture["cohort_id"], team_fixture["team_id"]),
         )
 
@@ -198,8 +207,9 @@ def test_admin_add_budget_unblocks_an_exhausted_team(team_fixture, admin_fixture
 
     team_client = TestClient(app)
     _team_login(team_client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(team_client)
 
-    blocked_resp = team_client.post("/chat/send", data={"message": "another question"})
+    blocked_resp = team_client.post(f"/chat/{conv_id}/send", data={"message": "another question"})
     assert blocked_resp.status_code == 429
 
     admin_client = TestClient(app)
@@ -214,7 +224,7 @@ def test_admin_add_budget_unblocks_an_exhausted_team(team_fixture, admin_fixture
 
     with _owner_conn() as conn:
         (session_token_budget,) = conn.execute(
-            "SELECT session_token_budget FROM conversations WHERE team_id = %s", (team_fixture["team_id"],)
+            "SELECT session_token_budget FROM team_daily_budgets WHERE team_id = %s", (team_fixture["team_id"],)
         ).fetchone()
         assert session_token_budget == 600  # 100 + 500
 
@@ -226,5 +236,5 @@ def test_admin_add_budget_unblocks_an_exhausted_team(team_fixture, admin_fixture
         assert reason == "needed more for debugging"
         assert str(admin_id) == str(admin_fixture["admin_id"])
 
-    unblocked_resp = team_client.post("/chat/send", data={"message": "another question"})
+    unblocked_resp = team_client.post(f"/chat/{conv_id}/send", data={"message": "another question"})
     assert unblocked_resp.status_code == 200

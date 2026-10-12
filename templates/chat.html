@@ -4,11 +4,30 @@
 <div class="card">
     <p class="disclosure">This is Claude, an AI, not a person. Your teacher can read what you write here.</p>
     <h1>Team {{ team_code }}</h1>
-    <p class="budget">Tokens used today: <span id="tokens-used">{{ tokens_used }}</span> / <span id="session-budget">{{ session_token_budget }}</span></p>
+    <p class="budget">Tokens used today (shared across all your chats): <span id="tokens-used">{{ tokens_used }}</span> / <span id="session-budget">{{ session_token_budget }}</span></p>
     <p id="budget-warning" class="budget-warning" style="display: {{ 'block' if budget_status == 'warning' else 'none' }}">
         Your team is running low on tokens for today — let your instructor know if you need more.
     </p>
     <form method="post" action="/logout"><button type="submit">Log out</button></form>
+</div>
+
+<div class="card">
+    <h2>Chats</h2>
+    <ul class="chat-list">
+        {% for c in conversations %}
+        <li class="{{ 'current' if c.is_current else '' }}">
+            {% if c.is_current %}
+            <strong>{{ c.title or "Untitled chat" }}</strong>
+            {% else %}
+            <a href="/chat/{{ c.id }}">{{ c.title or "Untitled chat" }}</a>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    <form method="post" action="/chat/new" class="new-chat-form">
+        <input type="text" name="title" placeholder="name this chat (optional)" maxlength="80">
+        <button type="submit">+ New chat</button>
+    </form>
 </div>
 
 {% if is_first_session %}
@@ -20,7 +39,8 @@
         <li>Your teacher can read everything you write here, same as the prompt log you'd hand in anyway.</li>
         <li>Your team has a limited number of tokens for today — use them on your real questions.</li>
         <li>Sometimes you'll see a tip about how to ask a clearer question — that's part of getting better at working with AI.</li>
-        <li>Code and pitch drafts show up in the panel on the side, not buried in the chat.</li>
+        <li>Code, pitch drafts, and web app previews show up in the panel below, not buried in the chat.</li>
+        <li>You can start a new chat for a different topic any time, and come back to an old one later — your team's token budget for the day is shared across all of them.</li>
         <li>If you ever feel unsafe or upset about anything, tell your teacher right away, not the AI.</li>
     </ul>
 </div>
@@ -28,6 +48,7 @@
 
 <div class="chat-layout">
     <div class="card chat-column">
+        <h2>{{ conversation_title or "Untitled chat" }}</h2>
         <div id="messages">
             {% for m in messages %}
             <div class="message {{ m.role }}"><strong>{{ "You" if m.role == "user" else "Assistant" }}:</strong> {{ m.content }}</div>
@@ -199,7 +220,7 @@ form.addEventListener('submit', async (e) => {
 
     const thinkingEl = appendMessage('assistant', '…');
 
-    const resp = await fetch('/chat/send', {
+    const resp = await fetch('/chat/{{ conversation_id }}/send', {
         method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: 'message=' + encodeURIComponent(text),
