@@ -167,6 +167,21 @@ button {
     max-width: 220px;
 }
 
+.rename-form {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    margin-bottom: 1rem;
+}
+
+.rename-form input {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 600;
+    flex: 1;
+    max-width: 320px;
+}
+
 .artifacts-column h2 {
     margin-top: 0;
     font-size: 1.1rem;

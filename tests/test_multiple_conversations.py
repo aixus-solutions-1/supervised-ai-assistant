@@ -207,6 +207,38 @@ def test_budget_is_shared_across_two_chats_the_same_day(team_fixture, monkeypatc
         assert per_thread[1][0] == tokens_after_second - tokens_after_first
 
 
+def test_student_can_rename_a_chat(team_fixture):
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+    conv_id = _default_conversation_id(client)
+
+    resp = client.post(f"/chat/{conv_id}/rename", data={"title": "Renamed topic"}, follow_redirects=False)
+    assert resp.status_code == 303
+
+    page = client.get(f"/chat/{conv_id}")
+    assert "Renamed topic" in page.text
+
+    with _owner_conn() as conn:
+        (title,) = conn.execute("SELECT title FROM conversations WHERE id = %s", (conv_id,)).fetchone()
+        assert title == "Renamed topic"
+
+
+def test_team_cannot_rename_another_teams_chat(team_fixture):
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+    own_id = _default_conversation_id(client)
+
+    other_client = TestClient(app)
+    _login(other_client, team_fixture["other_team_code"], team_fixture["other_pin"])
+
+    resp = other_client.post(f"/chat/{own_id}/rename", data={"title": "Hijacked"}, follow_redirects=False)
+    assert resp.status_code == 404
+
+    with _owner_conn() as conn:
+        (title,) = conn.execute("SELECT title FROM conversations WHERE id = %s", (own_id,)).fetchone()
+        assert title != "Hijacked"
+
+
 def test_team_cannot_open_another_teams_chat(team_fixture):
     client = TestClient(app)
     _login(client, team_fixture["team_code"], team_fixture["pin"])

@@ -612,6 +612,12 @@ start a new chat for a different topic while keeping an older one around.
 - 11 new tests (`tests/test_multiple_conversations.py`, plus updates across
   `tests/test_budget.py`, `tests/test_chat_flow.py`, `tests/test_hardening.py` for the
   new routes/schema). 85/85 tests pass.
+- **Follow-up**: students can rename a chat (`POST /chat/{id}/rename`, inline form in the
+  chat header) — ownership-checked, 404s on another team's conversation_id. No delete:
+  decided against it, since every thread stays visible to instructor review by design
+  (`app/retention.py` only ever removes data on a 90-day sweep or an explicit admin
+  action) — a student-facing delete would cut against that unless it were a soft-delete,
+  which wasn't worth the complexity for this pass. 2 more tests. 87/87 total.
 
 ---
 

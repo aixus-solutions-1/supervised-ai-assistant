@@ -30,6 +30,7 @@ from app.conversations import (
     get_default_conversation_id,
     get_or_create_daily_budget,
     list_conversations,
+    rename_conversation,
 )
 from app.db import tenant_connection
 from app.dependencies import CurrentTeam, require_team
@@ -81,6 +82,19 @@ async def new_chat(title: str = Form(""), team: CurrentTeam = Depends(require_te
     async with tenant_connection(team.cohort_id, team.team_id) as conn:
         conv_id = await create_conversation(conn, team.cohort_id, team.team_id, title.strip() or None)
     return RedirectResponse(url=f"/chat/{conv_id}", status_code=303)
+
+
+@router.post("/chat/{conversation_id}/rename")
+async def rename_chat(
+    conversation_id: str, title: str = Form(""), team: CurrentTeam = Depends(require_team)
+):
+    async with tenant_connection(team.cohort_id, team.team_id) as conn:
+        updated = await rename_conversation(
+            conn, team.cohort_id, team.team_id, conversation_id, title.strip() or None
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="No such chat")
+    return RedirectResponse(url=f"/chat/{conversation_id}", status_code=303)
 
 
 @router.get("/chat/{conversation_id}", response_class=HTMLResponse)

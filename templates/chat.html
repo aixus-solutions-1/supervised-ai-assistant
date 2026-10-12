@@ -48,7 +48,10 @@
 
 <div class="chat-layout">
     <div class="card chat-column">
-        <h2>{{ conversation_title or "Untitled chat" }}</h2>
+        <form method="post" action="/chat/{{ conversation_id }}/rename" class="rename-form">
+            <input type="text" name="title" value="{{ conversation_title or '' }}" placeholder="Untitled chat" maxlength="80">
+            <button type="submit">Rename</button>
+        </form>
         <div id="messages">
             {% for m in messages %}
             <div class="message {{ m.role }}"><strong>{{ "You" if m.role == "user" else "Assistant" }}:</strong> {{ m.content }}</div>

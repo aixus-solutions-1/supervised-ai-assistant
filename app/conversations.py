@@ -102,6 +102,17 @@ async def get_default_conversation_id(conn, cohort_id: str, team_id: str) -> str
     return await create_conversation(conn, cohort_id, team_id)
 
 
+async def rename_conversation(conn, cohort_id: str, team_id: str, conversation_id: str, title: str | None) -> bool:
+    """Renames a thread if it belongs to this team. Returns whether a row was updated,
+    so the caller can 404 on a conversation_id that isn't this team's.
+    """
+    result = await conn.execute(
+        "UPDATE conversations SET title = %s WHERE id = %s AND cohort_id = %s AND team_id = %s",
+        (title, conversation_id, cohort_id, team_id),
+    )
+    return result.rowcount > 0
+
+
 async def get_conversation_owned_by_team(conn, cohort_id: str, team_id: str, conversation_id: str):
     """Returns (id, title) if conversation_id belongs to this team, else None — a team
     must never be able to open another team's chat by guessing its id. RLS already scopes
