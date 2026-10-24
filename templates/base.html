@@ -4,9 +4,16 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}AIXUS Youth Assistant{% endblock %}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Figtree:ital,wght@0,400;0,500;0,600;0,700;1,500&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="{% block body_class %}theme-student{% endblock %}">
+    <div class="hud-bar" aria-hidden="true"></div>
+    <header class="site-header">
+        <a class="wordmark" href="/">AIXUS <span>Youth Assistant</span></a>
+    </header>
     <main>
         {% block content %}{% endblock %}
     </main>

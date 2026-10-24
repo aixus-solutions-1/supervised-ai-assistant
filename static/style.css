@@ -1,29 +1,186 @@
+/* ===========================================================================
+   AIXUS Youth Assistant — "Mission Control for Young Builders"
+   Student-facing surfaces: dark, confident, tech-forward — a real tool for
+   kids building real things, not a toy. Admin/instructor surfaces share the
+   same type and color DNA but run calmer and lighter — where safety review
+   and real data live. Theme is selected by a class on <body>:
+   .theme-student (default) or .theme-admin.
+   =========================================================================== */
+
 :root {
-    color-scheme: light dark;
-    --border: #d0d0d0;
-    --error: #b3261e;
+    color-scheme: dark;
+
+    --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Figtree", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --radius: 14px;
+    --radius-sm: 8px;
+
+    /* Student theme (dark) — default */
+    --bg: #0c0e14;
+    --bg-elevated: #151822;
+    --bg-elevated-2: #1d2130;
+    --border: #272c3d;
+    --text: #eef1f8;
+    --text-muted: #9aa1ba;
+    --accent: #35e0c4;
+    --accent-ink: #04221d;
+    --accent-2: #ff6f59;
+    --accent-2-ink: #2b0e08;
+    --accent-3: #d4f564;
+    --error: #ff5c72;
+    --error-bg: #2c1420;
+    --warn: #ffc24b;
+    --warn-bg: #2c2112;
+}
+
+.theme-admin {
+    color-scheme: light;
+    --bg: #f5f6fb;
+    --bg-elevated: #ffffff;
+    --bg-elevated-2: #eef0f8;
+    --border: #e1e3ee;
+    --text: #1b1e2b;
+    --text-muted: #5b6079;
+    --accent: #0e8c7f;
+    --accent-ink: #ffffff;
+    --accent-2: #c6424f;
+    --accent-2-ink: #ffffff;
+    --accent-3: #0e8c7f;
+    --error: #c6424f;
+    --error-bg: #fbe8ea;
+    --warn: #a4680a;
+    --warn-bg: #fbf0dc;
+}
+
+* {
+    box-sizing: border-box;
 }
 
 body {
-    font-family: system-ui, sans-serif;
+    font-family: var(--font-body);
+    background: var(--bg);
+    color: var(--text);
     max-width: 960px;
-    margin: 2rem auto;
-    padding: 0 1rem;
+    margin: 0 auto;
+    padding: 0 1.25rem 3rem;
+    -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3 {
+    font-family: var(--font-display);
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.15;
+}
+
+h1 {
+    font-size: 1.7rem;
+}
+
+h2 {
+    font-size: 1.2rem;
+}
+
+a {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+/* A thin graphic signal stripe — a hard two-tone split rather than a blended
+   gradient, more "status bar" than "hero banner." Quiet and solid on the
+   admin theme, since this surface is for review work, not energy. */
+.hud-bar {
+    height: 4px;
+    margin: 0 -1.25rem;
+    background: linear-gradient(to right, var(--accent) 0%, var(--accent) 50%, var(--accent-2) 50%, var(--accent-2) 100%);
+}
+
+.theme-admin .hud-bar {
+    background: var(--accent);
+}
+
+.site-header {
+    padding: 1.1rem 0 0.5rem;
+}
+
+.wordmark {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
+    color: var(--text);
+}
+
+.wordmark:hover {
+    text-decoration: none;
+}
+
+.wordmark span {
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+main {
+    padding-top: 0.5rem;
 }
 
 .card {
+    background: var(--bg-elevated);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 1.25rem;
+    border-radius: var(--radius);
+    padding: 1.4rem;
     margin-bottom: 1.25rem;
+    animation: card-in 0.35s ease both;
+}
+
+/* Staggered reveal on first paint — one well-orchestrated moment on load
+   reads as more "designed" than scattering motion everywhere. Capped so a
+   long page doesn't make the last cards wait visibly. */
+main .card:nth-of-type(1) { animation-delay: 0s; }
+main .card:nth-of-type(2) { animation-delay: 0.05s; }
+main .card:nth-of-type(3) { animation-delay: 0.1s; }
+main .card:nth-of-type(4) { animation-delay: 0.15s; }
+main .card:nth-of-type(n+5) { animation-delay: 0.18s; }
+
+@keyframes card-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .card { animation: none; }
 }
 
 .disclosure {
-    background: #fff3cd;
-    color: #664d03;
-    padding: 0.5rem 0.75rem;
-    border-radius: 6px;
-    font-size: 0.9rem;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    background: var(--bg-elevated-2);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    color: var(--text-muted);
+    padding: 0.55rem 0.8rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+}
+
+.disclosure::before {
+    content: "AI";
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 0.65rem;
+    letter-spacing: 0.06em;
+    color: var(--accent-ink);
+    background: var(--accent);
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    flex: none;
 }
 
 .error {
@@ -33,41 +190,82 @@ body {
 
 form label {
     display: block;
-    margin-bottom: 0.75rem;
+    margin-bottom: 0.9rem;
+    font-size: 0.9rem;
+    color: var(--text-muted);
 }
 
-form input {
+form input,
+form select {
     display: block;
     width: 100%;
     max-width: 320px;
-    padding: 0.4rem;
-    margin-top: 0.25rem;
+    padding: 0.55rem 0.7rem;
+    margin-top: 0.35rem;
+    background: var(--bg-elevated-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: 0.95rem;
+}
+
+form input:focus,
+form select:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 table {
     width: 100%;
     border-collapse: collapse;
     margin: 1rem 0;
+    font-size: 0.92rem;
 }
 
 th, td {
     text-align: left;
-    padding: 0.4rem 0.6rem;
+    padding: 0.55rem 0.7rem;
     border-bottom: 1px solid var(--border);
 }
 
+th {
+    color: var(--text-muted);
+    font-weight: 600;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
 button {
-    padding: 0.5rem 1rem;
+    font-family: var(--font-body);
+    font-weight: 700;
+    padding: 0.55rem 1.1rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--accent-ink);
     cursor: pointer;
+    transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+button:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+}
+
+button:active {
+    transform: translateY(0);
 }
 
 .message {
-    padding: 0.5rem 0;
+    padding: 0.6rem 0;
     border-bottom: 1px solid var(--border);
 }
 
 .message.user {
-    color: #1a4d8f;
+    color: var(--accent);
 }
 
 /* The user's own message is shown as plain typed text (preserve their line breaks);
@@ -75,6 +273,7 @@ button {
    pre-wrap on rendered HTML would double up blank lines between elements. */
 .message.user .message-text {
     white-space: pre-wrap;
+    color: var(--text);
 }
 
 .message-text p {
@@ -96,17 +295,18 @@ button {
 }
 
 .message-text code {
-    background: #f0f0f0;
-    padding: 0.1em 0.3em;
-    border-radius: 3px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.9em;
+    background: var(--bg-elevated-2);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 0.88em;
 }
 
 .message-text pre {
-    background: #f5f5f5;
-    padding: 0.6em;
-    border-radius: 6px;
+    background: var(--bg-elevated-2);
+    border: 1px solid var(--border);
+    padding: 0.7em;
+    border-radius: var(--radius-sm);
     overflow-x: auto;
 }
 
@@ -117,43 +317,53 @@ button {
 
 .explainer ul {
     padding-left: 1.2rem;
+    color: var(--text-muted);
+}
+
+.explainer li {
+    margin-bottom: 0.3rem;
 }
 
 .budget {
-    font-size: 0.9rem;
-    color: #555;
+    font-size: 0.88rem;
+    color: var(--text-muted);
 }
 
 .budget-warning {
-    background: #fff3cd;
-    color: #664d03;
-    padding: 0.4rem 0.75rem;
-    border-radius: 6px;
-    font-size: 0.9rem;
+    background: var(--warn-bg);
+    color: var(--warn);
+    padding: 0.5rem 0.8rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.88rem;
+    font-weight: 600;
 }
 
 .coaching-tip {
-    background: #eaf4ea;
-    color: #2e5c2e;
-    border-radius: 6px;
-    padding: 0.5rem 0.75rem;
-    margin: 0.25rem 0 0.75rem;
+    background: color-mix(in srgb, var(--accent-3) 14%, var(--bg-elevated));
+    border: 1px solid color-mix(in srgb, var(--accent-3) 35%, var(--border));
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 0.8rem;
+    margin: 0.3rem 0 0.75rem;
     font-size: 0.9rem;
 }
 
 .message.flagged {
-    background: #fdeaea;
+    background: var(--error-bg);
+    border-radius: var(--radius-sm);
+    padding-left: 0.6rem;
 }
 
 .flag-badge {
     display: inline-block;
     margin-left: 0.5rem;
-    padding: 0.1rem 0.5rem;
+    padding: 0.15rem 0.55rem;
     background: var(--error);
-    color: white;
-    border-radius: 4px;
-    font-size: 0.75rem;
-    font-weight: 600;
+    color: #fff;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
 }
 
 .escalation.unacknowledged {
@@ -193,11 +403,16 @@ button {
 }
 
 .chat-list li {
-    padding: 0.3rem 0;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.chat-list li:last-child {
+    border-bottom: none;
 }
 
 .chat-list li.current strong {
-    color: #1a4d8f;
+    color: var(--accent);
 }
 
 .new-chat-form {
@@ -220,8 +435,9 @@ button {
 
 .rename-form input {
     margin: 0;
-    font-size: 1.1rem;
-    font-weight: 600;
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: 700;
     flex: 1;
     max-width: 320px;
 }
@@ -232,13 +448,13 @@ button {
 }
 
 .empty-artifacts {
-    color: #777;
+    color: var(--text-muted);
     font-size: 0.9rem;
 }
 
 .artifact {
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     margin-bottom: 1rem;
     overflow: hidden;
 }
@@ -247,27 +463,36 @@ button {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    background: #f3f3f3;
-    padding: 0.4rem 0.6rem;
-    font-size: 0.85rem;
-    font-weight: 600;
+    background: var(--bg-elevated-2);
+    padding: 0.5rem 0.7rem;
+    font-size: 0.82rem;
+    font-weight: 700;
+    font-family: var(--font-display);
 }
 
 .artifact-header .copy-btn {
-    padding: 0.15rem 0.6rem;
-    font-size: 0.8rem;
-    font-weight: normal;
+    padding: 0.2rem 0.65rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+}
+
+.artifact-header .copy-btn:hover {
+    filter: none;
+    border-color: var(--accent);
 }
 
 .artifact pre {
     margin: 0;
-    padding: 0.75rem;
+    padding: 0.8rem;
     overflow-x: auto;
-    background: #fafafa;
+    background: var(--bg);
 }
 
 .artifact code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 0.85rem;
     white-space: pre;
 }
@@ -283,17 +508,16 @@ button {
 
 .artifact-code summary {
     cursor: pointer;
-    padding: 0.4rem 0.6rem;
+    padding: 0.5rem 0.7rem;
     font-size: 0.8rem;
-    color: #555;
-    background: #f3f3f3;
+    color: var(--text-muted);
+    background: var(--bg-elevated-2);
     border-top: 1px solid var(--border);
 }
 
 .artifact-code pre {
     margin: 0;
-    padding: 0.75rem;
+    padding: 0.8rem;
     overflow-x: auto;
-    background: #fafafa;
+    background: var(--bg);
 }
-

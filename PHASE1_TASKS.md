@@ -780,6 +780,40 @@ folder" to find, upload into, and download from.
 
 ---
 
+## M13 — Visual redesign: "Mission Control for Young Builders"
+
+Nicole asked for a better-looking UI, explicitly deferred until after the capability work
+above landed. Confirmed direction with her first rather than guessing: energetic/
+playful/tech-forward for students, a calmer but related look for admin/instructor pages
+(same type and color system, lower visual energy — this is where safety review and real
+data happen).
+
+- **Typography**: Bricolage Grotesque (display/headings) + Figtree (body) + JetBrains
+  Mono (code/artifacts) via Google Fonts — deliberately not Inter/Arial/system fonts or
+  the overused Space Grotesk.
+- **Theme split via one class on `<body>`**: `.theme-student` (dark, vivid cyan/coral
+  accents) vs `.theme-admin` (light, a single calmer teal accent) — set per-template with
+  a `{% block body_class %}` override, same underlying CSS custom properties so the two
+  surfaces read as one product at different volumes, not two different apps.
+- Added a persistent header (`base.html`) with the AIXUS wordmark and a thin "signal
+  stripe" (`hud-bar`) — a hard two-tone split, not a gradient, deliberately avoiding the
+  cliché the design brief calls out by name.
+- Staggered card-reveal animation on page load (pure CSS, `prefers-reduced-motion`
+  respected), redesigned disclosure banner (an "AI" tag instead of a generic yellow alert
+  box), restyled buttons/inputs/tables/flag badges — all within the existing semantic
+  HTML structure and class names (no template logic changes), since several tests assert
+  on exact classes/attributes (`li.current`, `sandbox="allow-scripts allow-modals"`,
+  `flag-badge`, etc.) that had to keep working unchanged.
+- **Verification caveat, stated plainly**: no browser extension was available to connect
+  in this session, so this was verified structurally (pages return 200, correct theme
+  class applied per surface, CSS brace-balanced, no server-side rendering errors, full
+  99-test suite unaffected) rather than with an actual screenshot. Recommend an actual
+  visual pass in a browser before treating this as finished.
+- No schema/behavior changes — CSS, two new template blocks, and `base.html`'s header
+  only. 99/99 tests still pass unmodified.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external
