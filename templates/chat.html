@@ -54,10 +54,10 @@
         </form>
         <div id="messages">
             {% for m in messages %}
-            <div class="message {{ m.role }}"><strong>{{ "You" if m.role == "user" else "Assistant" }}:</strong> {{ m.content }}</div>
+            <div class="message {{ m.role }}"><strong>{{ "You" if m.role == "user" else "Assistant" }}:</strong> <span class="message-text" data-raw="{{ m.content }}"></span></div>
             {% if m.coaching_tip %}
             <div class="coaching-tip">
-                <strong>Tip:</strong> {{ m.coaching_tip }}
+                <strong>Tip:</strong> <span class="message-text" data-raw="{{ m.coaching_tip }}"></span>
                 {% if m.coaching_example_rewrite %}<br>Try something like: <em>{{ m.coaching_example_rewrite }}</em>{% endif %}
             </div>
             {% endif %}
@@ -98,7 +98,21 @@
     </div>
 </div>
 
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
 <script>
+marked.setOptions({ breaks: true });
+// Markdown images would make the browser fetch an arbitrary external URL just by
+// rendering a reply — a tracking/privacy leak vector in a children's chat — so images are
+// stripped outright rather than merely sanitized to a safe subset.
+DOMPurify.addHook('uponSanitizeElement', (node) => {
+    if (node.tagName === 'IMG') node.remove();
+});
+
+function renderMarkdown(text) {
+    return DOMPurify.sanitize(marked.parse(text), { FORBID_TAGS: ['img'] });
+}
+
 const form = document.getElementById('chat-form');
 const input = document.getElementById('message-input');
 const messagesEl = document.getElementById('messages');
@@ -114,15 +128,44 @@ function updateBudgetDisplay(tokensUsed, sessionBudget, budgetStatus) {
     budgetWarningEl.style.display = (budgetStatus === 'warning') ? 'block' : 'none';
 }
 
+// Render each server-rendered message's markdown once on load — history is shown as-is,
+// never animated (the typing effect is only for a reply that was just received live).
+document.querySelectorAll('.message-text[data-raw]').forEach((el) => {
+    el.innerHTML = renderMarkdown(el.dataset.raw);
+});
+
 function appendMessage(role, text) {
     const div = document.createElement('div');
     div.className = 'message ' + role;
     const label = document.createElement('strong');
     label.textContent = (role === 'user' ? 'You' : 'Assistant') + ': ';
+    const textSpan = document.createElement('span');
+    textSpan.className = 'message-text';
+    textSpan.textContent = text;
     div.appendChild(label);
-    div.appendChild(document.createTextNode(text));
+    div.appendChild(textSpan);
     messagesEl.appendChild(div);
-    return div;
+    return { div, textSpan };
+}
+
+// Reveals plain text a few characters at a time, then swaps to rendered (sanitized)
+// markdown once finished — animating already-markdown-rendered HTML risks showing broken
+// mid-tag states (e.g. an unclosed "**"), so the typed phase stays plain text.
+const TYPE_CHARS_PER_TICK = 3;
+const TYPE_INTERVAL_MS = 12;
+
+function typeOutText(textSpan, fullText, onDone) {
+    let i = 0;
+    const timer = setInterval(() => {
+        i = Math.min(i + TYPE_CHARS_PER_TICK, fullText.length);
+        textSpan.textContent = fullText.slice(0, i);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (i >= fullText.length) {
+            clearInterval(timer);
+            textSpan.innerHTML = renderMarkdown(fullText);
+            if (onDone) onDone();
+        }
+    }, TYPE_INTERVAL_MS);
 }
 
 function insertCoachingTipBefore(referenceNode, tip, exampleRewrite) {
@@ -130,8 +173,11 @@ function insertCoachingTipBefore(referenceNode, tip, exampleRewrite) {
     div.className = 'coaching-tip';
     const strong = document.createElement('strong');
     strong.textContent = 'Tip: ';
+    const tipSpan = document.createElement('span');
+    tipSpan.className = 'message-text';
+    tipSpan.innerHTML = renderMarkdown(tip);
     div.appendChild(strong);
-    div.appendChild(document.createTextNode(tip));
+    div.appendChild(tipSpan);
     if (exampleRewrite) {
         div.appendChild(document.createElement('br'));
         div.appendChild(document.createTextNode('Try something like: '));
@@ -221,7 +267,7 @@ form.addEventListener('submit', async (e) => {
     input.value = '';
     appendMessage('user', text);
 
-    const thinkingEl = appendMessage('assistant', '…');
+    const thinking = appendMessage('assistant', '…');
 
     const resp = await fetch('/chat/{{ conversation_id }}/send', {
         method: 'POST',
@@ -233,15 +279,17 @@ form.addEventListener('submit', async (e) => {
     try {
         data = await resp.json();
     } catch (err) {
-        thinkingEl.lastChild.textContent = 'Something went wrong — try again.';
+        thinking.textSpan.textContent = 'Something went wrong — try again.';
         return;
     }
 
-    thinkingEl.lastChild.textContent = data.reply;
-
-    if (data.coaching_tip) {
-        insertCoachingTipBefore(thinkingEl, data.coaching_tip, data.example_rewrite);
-    }
+    // Already passed the safety postcheck server-side before this response ever arrived —
+    // the animation is purely a presentation effect, not a live/unchecked stream.
+    typeOutText(thinking.textSpan, data.reply, () => {
+        if (data.coaching_tip) {
+            insertCoachingTipBefore(thinking.div, data.coaching_tip, data.example_rewrite);
+        }
+    });
 
     if (data.artifacts && data.artifacts.length) {
         // Reversed so the final visual order matches the order they appeared in the reply.

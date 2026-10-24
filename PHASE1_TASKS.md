@@ -690,6 +690,45 @@ rather than guessing — both turned out to be real, with direct evidence:
 
 ---
 
+## Post-M11 addition — markdown rendering + typing animation (closer to "normal chat")
+
+Nicole asked for the AI to feel as close as possible to a normal AI chat experience while
+keeping the existing guardrails. Two concrete gaps against that bar: replies rendered as
+flat plain text (no bold, lists, headers — literal markdown characters), and replies
+popped in all at once with no sense of being "typed."
+
+- **Markdown rendering**: vendored `marked.js` and `DOMPurify` locally under
+  `static/vendor/` (pinned versions, not loaded from a CDN at request time, consistent
+  with this project's no-external-runtime-dependency approach) rather than hand-rolling a
+  markdown parser — markdown has enough edge cases (nested lists, code spans vs. blocks)
+  that reusing a mature library is the right call. Every assistant message and coaching
+  tip now renders through `marked.parse()` then `DOMPurify.sanitize()`.
+  - **Privacy consideration caught before shipping, not after**: markdown image syntax
+    (`![]()`) produces a real `<img src="...">` tag — rendering one would make the
+    student's browser silently fetch an arbitrary external URL, a tracking/privacy leak
+    vector in a children's chat. Confirmed this concretely (ran the real markdown through
+    `marked.parse()` directly in Node) before deciding how to handle it, then configured
+    `DOMPurify.sanitize(..., { FORBID_TAGS: ['img'] })` to strip image tags outright.
+  - The user's own typed message is still shown as plain text (matches normal chat UX —
+    only the assistant's structured reply gets rich formatting).
+- **Typing animation**: the already-safety-checked reply is revealed a few characters at
+  a time before the final sanitized markdown render, rather than appearing instantly.
+  Deliberately *not* real token streaming — this app's postcheck (M7) has to clear a
+  reply before a student ever sees it, and real streaming would mean showing content
+  before that check completes. The animation runs only on the response already returned
+  by the server (already checked), so the safety gate is untouched.
+- Server-side template change: message content moved into a `data-raw` attribute (same
+  safe-attribute-escaping pattern already used for the webapp preview's `srcdoc`) so the
+  same `renderMarkdown()` function handles both page-load history and live-appended
+  replies — one rendering path, not two to keep in sync.
+- Verified: real markdown-producing request (numbered list, bold, inline code) confirmed
+  rendering correctly via direct Node execution of the vendored `marked.js` against the
+  actual reply text (no browser extension available this session for a visual check).
+  89/89 existing tests still pass unmodified — this was a template/client-side change
+  only, no server-side behavior changed.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external
