@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.db import close_pools
 from app.killswitch import KillSwitchError
-from app.routers import admin, chat, team_auth
+from app.routers import admin, chat, files, team_auth
 from app.templates import templates
 
 
@@ -25,6 +25,7 @@ app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 app.include_router(team_auth.router)
 app.include_router(admin.router)
 app.include_router(chat.router)
+app.include_router(files.router)
 
 
 @app.exception_handler(KillSwitchError)

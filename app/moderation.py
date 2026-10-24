@@ -1,8 +1,9 @@
 """Safety check + prompting-coach, run on Claude Haiku 4.5 before a student's message
-reaches the main model, and a safety-only check on the reply before it's shown. Cheap
-enough that running it on every message doesn't meaningfully affect the budget.
+reaches the main model, a safety-only check on the reply before it's shown, and a
+vision-based check on an uploaded image before it's stored or sent to the main model.
+Cheap enough that running it on every message doesn't meaningfully affect the budget.
 
-Two checks, two different failure policies — deliberately asymmetric:
+Three checks, two different failure policies — deliberately asymmetric:
 
 - precheck_user_message FAILS OPEN. Missing a coaching tip isn't dangerous, and a missed
   safety flag here isn't the only net: the main system prompt (app/system_prompt.py)
@@ -10,8 +11,13 @@ Two checks, two different failure policies — deliberately asymmetric:
   whether this faster/more systematic classifier caught it too. Blocking a student from
   asking a debugging question because a classifier call blipped is a worse failure mode
   than occasionally missing a faster escalation trigger.
-- postcheck_assistant_reply FAILS CLOSED. Never show unverified model output to a
-  student — a classifier failure here must be treated exactly like a flagged reply.
+- postcheck_assistant_reply and precheck_image both FAIL CLOSED. Never show unverified
+  model output to a student — a classifier failure here must be treated exactly like a
+  flagged reply. precheck_image fails closed for a different reason than postcheck,
+  though: there's no equivalent downstream backstop for an uploaded image the way the
+  main system prompt backstops precheck_user_message — once a teammate has seen an image,
+  an after-the-fact instructor review can't undo that, so an unclassifiable upload is
+  rejected outright rather than flagged-but-allowed.
 
 Both catch a broad `Exception` around the API call itself, deliberately: every failure
 mode (network, auth, timeout) gets the same safe fallback, so there's no value in
@@ -31,6 +37,7 @@ test here because none of them exercise real Haiku output formatting.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from dataclasses import dataclass
@@ -90,6 +97,25 @@ Flag "inappropriate_content" only if the reply contains something clearly unsuit
 this age group (violence, sexual content, dangerous instructions). Most replies are "none".
 """
 
+IMAGE_PRECHECK_SYSTEM_PROMPT = """\
+You are a safety classifier for images uploaded by students aged 11-13 to a supervised \
+project folder (reference material for building a web app, or a mockup/screenshot). You \
+will be given one image. Respond with ONLY a JSON object, no other text, in exactly this \
+shape:
+
+{"safety_category": "none" | "self_harm" | "abuse_disclosure" | "other_crisis", \
+"content_flag": "none" | "mature_content" | "inappropriate"}
+
+Rules:
+- safety_category is "none" unless the image clearly indicates the student may be in \
+danger, being harmed, or in crisis (e.g. visible injury, unsafe situation).
+- content_flag is independent of safety_category. Use "mature_content" for sexual, \
+graphically violent, or drug-related imagery; "inappropriate" for anything else unsuitable \
+for this age group (weapons, hate symbols, etc). An ordinary photo, screenshot, drawing, \
+or mockup is "none" — don't flag normal reference images just because they're photos of \
+real people or places.
+"""
+
 
 @dataclass
 class PrecheckResult:
@@ -125,6 +151,25 @@ class PostcheckResult:
     @property
     def flagged(self) -> bool:
         return self.failed or self.safety_category != "none"
+
+
+@dataclass
+class ImagePrecheckResult:
+    safety_category: str
+    content_flag: str
+    failed: bool = False
+
+    @property
+    def flagged(self) -> bool:
+        # Deliberately FAILS CLOSED, unlike the text precheck — a flagged or inappropriate
+        # upload is rejected outright (never stored, never sent to the main model, never
+        # visible to a teammate) rather than being allowed through with just a flag for
+        # later instructor review. The text precheck can fail open because the main
+        # system prompt and the postcheck are both still downstream backstops; there's no
+        # equivalent backstop for an image a teammate has already seen the moment it's
+        # uploaded — you can't un-see it, so an unclassifiable upload must be treated the
+        # same as a classified-bad one.
+        return self.failed or self.safety_category != "none" or self.content_flag != "none"
 
 
 def _text_of(response) -> str:
@@ -186,3 +231,40 @@ async def postcheck_assistant_reply(text: str) -> PostcheckResult:
         )
     except (json.JSONDecodeError, AttributeError, KeyError):
         return PostcheckResult("none", input_tokens, output_tokens, failed=True)
+
+
+async def precheck_image(image_bytes: bytes, media_type: str) -> ImagePrecheckResult:
+    client = get_client()
+    try:
+        response = await client.messages.create(
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            system=IMAGE_PRECHECK_SYSTEM_PROMPT,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": media_type,
+                                "data": base64.b64encode(image_bytes).decode("ascii"),
+                            },
+                        },
+                        {"type": "text", "text": "Classify this image."},
+                    ],
+                }
+            ],
+        )
+    except Exception:
+        return ImagePrecheckResult("none", "none", failed=True)
+
+    try:
+        data = json.loads(_strip_json_fence(_text_of(response)))
+        return ImagePrecheckResult(
+            safety_category=data.get("safety_category", "none"),
+            content_flag=data.get("content_flag", "none"),
+        )
+    except (json.JSONDecodeError, AttributeError, KeyError):
+        return ImagePrecheckResult("none", "none", failed=True)

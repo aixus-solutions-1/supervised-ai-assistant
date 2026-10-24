@@ -17,6 +17,7 @@ to, so starting a new chat for a different topic never buys more total AI spend.
 
 from __future__ import annotations
 
+import base64
 import datetime
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -38,6 +39,7 @@ from app.killswitch import assert_action_allowed
 from app.moderation import precheck_user_message, postcheck_assistant_reply
 from app.notifications import notify_escalation
 from app.pricing import haiku_4_5_cost_micros, sonnet_5_cost_micros
+from app.storage import download_bytes
 from app.templates import templates
 
 router = APIRouter()
@@ -120,6 +122,14 @@ async def chat_page(request: Request, conversation_id: str, team: CurrentTeam = 
 
         conversations = await list_conversations(conn, team.cohort_id, team.team_id)
 
+        uploaded_images = await (
+            await conn.execute(
+                "SELECT id, filename FROM team_files WHERE cohort_id = %s AND team_id = %s "
+                "AND kind = 'image' ORDER BY created_at DESC",
+                (team.cohort_id, team.team_id),
+            )
+        ).fetchall()
+
         any_message_ever = await (
             await conn.execute(
                 "SELECT 1 FROM messages WHERE cohort_id = %s AND team_id = %s LIMIT 1",
@@ -161,6 +171,7 @@ async def chat_page(request: Request, conversation_id: str, team: CurrentTeam = 
                 for c in conversations
             ],
             "messages": display_messages,
+            "uploaded_images": [{"id": row[0], "filename": row[1]} for row in uploaded_images],
             "artifacts": panel_artifacts,
             "tokens_used": tokens_used,
             "session_token_budget": session_token_budget,
@@ -172,7 +183,10 @@ async def chat_page(request: Request, conversation_id: str, team: CurrentTeam = 
 
 @router.post("/chat/{conversation_id}/send")
 async def send_message(
-    conversation_id: str, message: str = Form(...), team: CurrentTeam = Depends(require_team)
+    conversation_id: str,
+    message: str = Form(...),
+    file_id: str | None = Form(None),
+    team: CurrentTeam = Depends(require_team),
 ):
     assert_action_allowed("send_message")
 
@@ -193,6 +207,22 @@ async def send_message(
         if conversation is None:
             raise HTTPException(status_code=404, detail="No such chat")
         conv_id = conversation_id
+
+        # An attached file is looked up (and ownership-checked) here, not trusted from
+        # the form alone — a stale or cross-team file_id is silently treated as "no
+        # attachment" rather than erroring, since RLS already guarantees it can only ever
+        # resolve to this team's own files.
+        attached_image = None
+        if file_id:
+            file_row = await (
+                await conn.execute(
+                    "SELECT content_type, storage_key FROM team_files "
+                    "WHERE id = %s AND cohort_id = %s AND team_id = %s AND kind = 'image'",
+                    (file_id, team.cohort_id, team.team_id),
+                )
+            ).fetchone()
+            if file_row is not None:
+                attached_image = {"content_type": file_row[0], "storage_key": file_row[1]}
 
         budget_id, session_token_budget, tokens_used = await get_or_create_daily_budget(
             conn, team.cohort_id, team.team_id
@@ -286,8 +316,9 @@ async def send_message(
             await (
                 await conn.execute(
                     "INSERT INTO messages (conversation_id, cohort_id, team_id, role, content, "
-                    "moderation_flag, moderation_category, coaching_tip, coaching_example_rewrite) "
-                    "VALUES (%s, %s, %s, 'user', %s, %s, %s, %s, %s) RETURNING id",
+                    "moderation_flag, moderation_category, coaching_tip, coaching_example_rewrite, "
+                    "attachment_file_id) "
+                    "VALUES (%s, %s, %s, 'user', %s, %s, %s, %s, %s, %s) RETURNING id",
                     (
                         conv_id,
                         team.cohort_id,
@@ -297,6 +328,7 @@ async def send_message(
                         moderation_category,
                         precheck.coaching_tip,
                         precheck.example_rewrite,
+                        file_id if attached_image else None,
                     ),
                 )
             ).fetchone()
@@ -352,7 +384,26 @@ async def send_message(
         }
         for i, (role, content) in enumerate(prior_rows)
     ]
-    history.append({"role": "user", "content": message})
+    # An attached image is only ever included on the turn it was sent — older messages'
+    # attachments are never resent (their text content carries the conversation forward),
+    # same cost-control reasoning as stripping old code drafts above, and images are
+    # heavier per-turn than a code block.
+    if attached_image is not None:
+        image_bytes = await download_bytes(attached_image["storage_key"])
+        user_content = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": attached_image["content_type"],
+                    "data": base64.b64encode(image_bytes).decode("ascii"),
+                },
+            },
+            {"type": "text", "text": message},
+        ]
+    else:
+        user_content = message
+    history.append({"role": "user", "content": user_content})
 
     try:
         reply = await get_reply(history)

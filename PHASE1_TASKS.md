@@ -729,6 +729,57 @@ popped in all at once with no sense of being "typed."
 
 ---
 
+## M12 — Project folder: upload images and documents, vision for web app help
+
+Nicole asked for students to be able to upload pictures (to help build a web app that
+matches a mockup/screenshot) and documents/instruction sets, with a per-team "project
+folder" to find, upload into, and download from.
+
+- **Storage split, same pattern as everywhere else in this schema**: file *bytes* live in
+  a new Railway object-storage bucket (`app/storage.py`, S3-compatible via boto3), never
+  in Postgres — `team_files` (`migrations/0014_project_folder.sql`) holds only metadata
+  (filename, content type, size, and an opaque uuid `storage_key`, never the student's
+  original filename, so a predictable key can never be guessed to reach another team's
+  file). Every bucket call is offloaded via `asyncio.to_thread` (boto3 is synchronous),
+  same reasoning as `app/notifications.py`'s SMTP send.
+- **Image safety gate, confirmed with Nicole before building**: a new `precheck_image()`
+  (`app/moderation.py`) runs a vision-capable Haiku classification on every uploaded
+  image before it's stored or sent to the main model. Deliberately **fails closed**,
+  unlike the text precheck — a flagged or unclassifiable image is rejected outright, never
+  stored, never visible to a teammate. This is a genuine deviation from the text
+  precheck's fail-open design, documented directly in the module: a flagged *text*
+  message still has the main system prompt and the postcheck as downstream backstops; an
+  uploaded image has no equivalent — once a teammate has seen it, an after-the-fact
+  instructor review can't undo that. A genuine safety-category flag (not just an
+  age-inappropriate content_flag) still pages the instructor in real time via the
+  existing `notify_escalation`, same urgency as a text-based crisis disclosure, even
+  though nothing is stored to review later.
+- **Vision attachment to chat**: an image already in the project folder can be attached
+  to a chat message (`file_id` form field) and is sent to Sonnet as a real image content
+  block, not just mentioned in text. Only the *current* turn carries the image — like the
+  code-stripping context trimming above, older turns' attachments are never resent, same
+  cost-control reasoning (an image is heavier per-turn than a code block).
+- **Scope boundary, not a gap**: documents (.txt/.md) are stored for browse/download only
+  in this version, not auto-injected into a chat's context — the literal ask ("find and
+  upload and download") is fully met; auto-reading a document's content into a
+  conversation is a reasonable follow-up if wanted, not built here.
+- **Verified live against the real API and the real bucket** (not just mocked tests):
+  generated a distinctive test image (blue/yellow split, built with stdlib `zlib`/`struct`
+  since no image library is a project dependency), uploaded it through the real app (real
+  vision-moderation call approved it), attached it to a real chat message, and confirmed
+  Sonnet's reply correctly identified the actual colors and their position — proof the
+  full pipeline (upload → moderation → bucket storage → vision content block → reply)
+  works end to end, not just that each piece type-checks. Also confirmed a byte-for-byte
+  round trip through the real bucket (upload then download matched exactly).
+- 15 new tests across `tests/test_files.py` (upload validation, the fail-closed rejection
+  path, ownership-checked download) and additions to `tests/test_chat_flow.py` (the
+  vision content-block shape sent to the model) and `tests/test_retention.py` (file
+  cleanup in both the age-based sweep and the explicit team-deletion path, including that
+  a file still referenced by an escalation-preserved message is correctly kept). 99/99
+  tests pass.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external

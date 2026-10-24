@@ -8,6 +8,7 @@
     <p id="budget-warning" class="budget-warning" style="display: {{ 'block' if budget_status == 'warning' else 'none' }}">
         Your team is running low on tokens for today — let your instructor know if you need more.
     </p>
+    <p><a href="/files">Project folder</a></p>
     <form method="post" action="/logout"><button type="submit">Log out</button></form>
 </div>
 
@@ -68,6 +69,18 @@
             <label>What are you working on? Ask about your code, your pitch, or something you want to explore
                 <input type="text" id="message-input" autocomplete="off" required autofocus>
             </label>
+            {% if uploaded_images %}
+            <label>Attach an image from your <a href="/files">project folder</a> (optional)
+                <select id="attach-image-select">
+                    <option value="">No image</option>
+                    {% for img in uploaded_images %}
+                    <option value="{{ img.id }}">{{ img.filename }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            {% else %}
+            <p class="budget">Want the AI to see a picture of your design? <a href="/files">Upload one to your project folder</a> first.</p>
+            {% endif %}
             <button type="submit">Send</button>
         </form>
     </div>
@@ -115,6 +128,7 @@ function renderMarkdown(text) {
 
 const form = document.getElementById('chat-form');
 const input = document.getElementById('message-input');
+const attachImageSelect = document.getElementById('attach-image-select');
 const messagesEl = document.getElementById('messages');
 const artifactsEl = document.getElementById('artifacts');
 const tokensUsedEl = document.getElementById('tokens-used');
@@ -264,15 +278,20 @@ form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text) return;
+    const fileId = attachImageSelect ? attachImageSelect.value : '';
     input.value = '';
     appendMessage('user', text);
+    if (attachImageSelect) attachImageSelect.value = '';
 
     const thinking = appendMessage('assistant', '…');
+
+    let body = 'message=' + encodeURIComponent(text);
+    if (fileId) body += '&file_id=' + encodeURIComponent(fileId);
 
     const resp = await fetch('/chat/{{ conversation_id }}/send', {
         method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: 'message=' + encodeURIComponent(text),
+        body: body,
     });
 
     let data;

@@ -48,6 +48,7 @@ def team_fixture():
         conn.execute("DELETE FROM team_daily_budgets WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM usage_ledger WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM messages WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("DELETE FROM team_files WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM conversations WHERE cohort_id = %s", (cohort_id,))
         conn.execute(
             "DELETE FROM login_attempts WHERE scope = 'team' AND identifier = %s",
@@ -503,6 +504,90 @@ def test_older_messages_have_code_stripped_from_resent_history(team_fixture, mon
     assert "<html>v1</html>" not in assistant_contents[0]
     assert "web app" in assistant_contents[0]  # the stripped marker, not the code itself
     assert "<html>v2</html>" in assistant_contents[1]
+
+
+def test_attached_image_is_sent_as_a_vision_content_block(team_fixture, monkeypatch):
+    """An image already uploaded to the project folder, attached via file_id, must reach
+    the main model as a real image content block (not just mentioned in text) and be
+    recorded on the stored message so the transcript shows what was attached.
+    """
+    import io
+
+    from app.moderation import ImagePrecheckResult
+
+    async def _fake_precheck_image(data, media_type):
+        return ImagePrecheckResult("none", "none")
+
+    async def _fake_upload_bytes(storage_key, data, content_type):
+        pass
+
+    async def _fake_download_bytes(storage_key):
+        return b"\x89PNG fake bytes"
+
+    monkeypatch.setattr("app.routers.files.precheck_image", _fake_precheck_image)
+    monkeypatch.setattr("app.routers.files.upload_bytes", _fake_upload_bytes)
+    monkeypatch.setattr("app.routers.chat.download_bytes", _fake_download_bytes)
+
+    captured_main_messages = []
+
+    class _CapturingClient:
+        def __init__(self):
+            self.messages = SimpleNamespace(create=self._create)
+
+        async def _create(self, **kwargs):
+            system = kwargs.get("system", "")
+            if "prompting-coach" in system:
+                return _json_response(
+                    {
+                        "safety_category": "none",
+                        "needs_coaching": False,
+                        "coaching_tip": None,
+                        "example_rewrite": None,
+                    },
+                    *PRECHECK_TOKENS,
+                )
+            if "safety classifier for an AI assistant's replies" in system:
+                return _json_response({"safety_category": "none"}, *POSTCHECK_TOKENS)
+            captured_main_messages.append(kwargs["messages"])
+            return _text_response("I can see your mockup — nice layout!", *MAIN_TOKENS)
+
+    client = TestClient(app)
+    _login(client, team_fixture["team_code"], team_fixture["pin"])
+
+    upload_resp = client.post(
+        "/files/upload",
+        files={"file": ("mockup.png", io.BytesIO(b"fake png bytes"), "image/png")},
+    )
+    assert upload_resp.status_code == 200
+
+    with _owner_conn() as conn:
+        (file_id,) = conn.execute(
+            "SELECT id FROM team_files WHERE team_id = %s", (team_fixture["team_id"],)
+        ).fetchone()
+
+    monkeypatch.setattr("app.claude_chat.get_client", lambda: _CapturingClient())
+    monkeypatch.setattr("app.moderation.get_client", lambda: _CapturingClient())
+
+    conv_id = _default_conversation_id(client)
+    resp = client.post(
+        f"/chat/{conv_id}/send",
+        data={"message": "what do you think of this design?", "file_id": str(file_id)},
+    )
+    assert resp.status_code == 200, resp.text
+
+    sent_content = captured_main_messages[-1][-1]["content"]
+    assert isinstance(sent_content, list)
+    image_block = next(b for b in sent_content if b["type"] == "image")
+    assert image_block["source"]["media_type"] == "image/png"
+    text_block = next(b for b in sent_content if b["type"] == "text")
+    assert text_block["text"] == "what do you think of this design?"
+
+    with _owner_conn() as conn:
+        (attachment_file_id,) = conn.execute(
+            "SELECT attachment_file_id FROM messages WHERE team_id = %s AND role = 'user'",
+            (team_fixture["team_id"],),
+        ).fetchone()
+        assert str(attachment_file_id) == str(file_id)
 
 
 def test_send_message_blocked_by_kill_switch(team_fixture, monkeypatch):

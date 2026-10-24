@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     smtp_from: str = ""
     escalation_notify_emails: str = ""
 
+    # Project folder — Railway's S3-compatible object storage holds the actual file
+    # bytes; Postgres (team_files, migrations/0014) holds only metadata. See app/storage.py.
+    aws_endpoint_url: str = ""
+    aws_access_key_id: str = ""
+    aws_secret_access_key: str = ""
+    aws_s3_bucket_name: str = ""
+    aws_default_region: str = ""
+
     @property
     def disabled_actions_set(self) -> set[str]:
         return {action.strip() for action in self.disabled_actions.split(",") if action.strip()}

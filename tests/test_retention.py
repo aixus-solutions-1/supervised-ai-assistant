@@ -76,6 +76,8 @@ def _cleanup(cohort_id) -> None:
         conn.execute("DELETE FROM instructor_access_log WHERE conversation_id IN "
                       "(SELECT id FROM conversations WHERE cohort_id = %s)", (cohort_id,))
         conn.execute("DELETE FROM budget_overrides WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("UPDATE messages SET attachment_file_id = NULL WHERE cohort_id = %s", (cohort_id,))
+        conn.execute("DELETE FROM team_files WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM messages WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM conversations WHERE cohort_id = %s", (cohort_id,))
         conn.execute("DELETE FROM teams WHERE cohort_id = %s", (cohort_id,))
@@ -168,6 +170,103 @@ async def test_delete_team_data_removes_everything_including_escalations():
             assert ledger_count == 0
     finally:
         _cleanup(fixture["cohort_id"])
+
+
+@pytest.mark.anyio
+async def test_sweep_deletes_team_files_for_expired_cohort(monkeypatch):
+    deleted_keys = []
+
+    async def _fake_delete_object(storage_key):
+        deleted_keys.append(storage_key)
+
+    monkeypatch.setattr("app.retention.delete_object", _fake_delete_object)
+
+    with _owner_conn() as owner:
+        fixture = _make_cohort_with_conversation(
+            owner, ends_days_ago=120, with_escalation=False, team_code="RETFILE1"
+        )
+        file_id = owner.execute(
+            "INSERT INTO team_files (cohort_id, team_id, filename, content_type, size_bytes, "
+            "storage_key, kind) VALUES (%s, %s, 'mockup.png', 'image/png', 10, %s, 'image') "
+            "RETURNING id",
+            (fixture["cohort_id"], fixture["team_id"], "test-storage-key-1"),
+        ).fetchone()[0]
+    try:
+        async with admin_connection() as conn:
+            await sweep_expired_conversations(conn)
+
+        assert deleted_keys == ["test-storage-key-1"]
+        with _owner_conn() as owner:
+            (count,) = owner.execute("SELECT count(*) FROM team_files WHERE id = %s", (file_id,)).fetchone()
+            assert count == 0
+    finally:
+        _cleanup(fixture["cohort_id"])
+
+
+@pytest.mark.anyio
+async def test_sweep_keeps_file_still_referenced_by_an_escalated_message(monkeypatch):
+    monkeypatch.setattr("app.retention.delete_object", lambda storage_key: _noop())
+
+    with _owner_conn() as owner:
+        fixture = _make_cohort_with_conversation(
+            owner, ends_days_ago=120, with_escalation=True, team_code="RETFILE2"
+        )
+        file_id = owner.execute(
+            "INSERT INTO team_files (cohort_id, team_id, filename, content_type, size_bytes, "
+            "storage_key, kind) VALUES (%s, %s, 'mockup.png', 'image/png', 10, %s, 'image') "
+            "RETURNING id",
+            (fixture["cohort_id"], fixture["team_id"], "test-storage-key-2"),
+        ).fetchone()[0]
+        owner.execute(
+            "UPDATE messages SET attachment_file_id = %s WHERE id = %s", (file_id, fixture["msg_id"])
+        )
+    try:
+        async with admin_connection() as conn:
+            await sweep_expired_conversations(conn)
+
+        # The conversation (and its message) survived because of the escalation — the
+        # file that message attaches must not be pulled out from under it.
+        with _owner_conn() as owner:
+            (count,) = owner.execute("SELECT count(*) FROM team_files WHERE id = %s", (file_id,)).fetchone()
+            assert count == 1
+    finally:
+        _cleanup(fixture["cohort_id"])
+
+
+@pytest.mark.anyio
+async def test_delete_team_data_removes_team_files(monkeypatch):
+    deleted_keys = []
+
+    async def _fake_delete_object(storage_key):
+        deleted_keys.append(storage_key)
+
+    monkeypatch.setattr("app.retention.delete_object", _fake_delete_object)
+
+    with _owner_conn() as owner:
+        fixture = _make_cohort_with_conversation(
+            owner, ends_days_ago=5, with_escalation=False, team_code="RETFILE3"
+        )
+        owner.execute(
+            "INSERT INTO team_files (cohort_id, team_id, filename, content_type, size_bytes, "
+            "storage_key, kind) VALUES (%s, %s, 'mockup.png', 'image/png', 10, %s, 'image')",
+            (fixture["cohort_id"], fixture["team_id"], "test-storage-key-3"),
+        )
+    try:
+        async with admin_connection() as conn:
+            await delete_team_data(conn, str(fixture["team_id"]))
+
+        assert deleted_keys == ["test-storage-key-3"]
+        with _owner_conn() as owner:
+            (count,) = owner.execute(
+                "SELECT count(*) FROM team_files WHERE team_id = %s", (fixture["team_id"],)
+            ).fetchone()
+            assert count == 0
+    finally:
+        _cleanup(fixture["cohort_id"])
+
+
+async def _noop():
+    pass
 
 
 @pytest.fixture

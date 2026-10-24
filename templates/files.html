@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Project folder — {{ team_code }}{% endblock %}
+{% block content %}
+<div class="card">
+    <p class="disclosure">This is Claude, an AI, not a person. Your teacher can read what you write here.</p>
+    <h1>Team {{ team_code }} — Project folder</h1>
+    <p><a href="/chat">&larr; Back to chat</a></p>
+</div>
+
+{% if upload_error == "type" %}
+<div class="card"><p class="error">That file type isn't supported yet — try an image (PNG/JPEG/GIF/WEBP) or a plain text file.</p></div>
+{% elif upload_error == "size" %}
+<div class="card"><p class="error">That file is too big — the limit is 10 MB.</p></div>
+{% elif upload_error == "rejected" %}
+<div class="card"><p class="error">That image couldn't be uploaded — ask your instructor if you think this is a mistake.</p></div>
+{% endif %}
+
+<div class="card">
+    <h2>Upload a file</h2>
+    <p class="budget">Images (PNG/JPEG/GIF/WEBP) or plain text files (.txt/.md), up to 10 MB. Images can be attached to a chat message so the AI can see them.</p>
+    <form method="post" action="/files/upload" enctype="multipart/form-data">
+        <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/webp,text/plain,text/markdown,.txt,.md" required>
+        <button type="submit">Upload</button>
+    </form>
+</div>
+
+<div class="card">
+    <h2>Your files</h2>
+    <table>
+        <thead>
+            <tr><th>Name</th><th>Type</th><th>Size</th><th>Uploaded</th><th></th></tr>
+        </thead>
+        <tbody>
+        {% for id, filename, content_type, size_bytes, kind, created_at in files %}
+            <tr>
+                <td>{{ filename }}</td>
+                <td>{{ "Image" if kind == "image" else "Document" }}</td>
+                <td>{{ (size_bytes / 1024) | round(1) }} KB</td>
+                <td>{{ created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+                <td><a href="/files/{{ id }}/download">Download</a></td>
+            </tr>
+        {% else %}
+            <tr><td colspan="5">No files uploaded yet.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
