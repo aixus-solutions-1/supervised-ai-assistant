@@ -814,6 +814,29 @@ data happen).
 
 ---
 
+## Decision log — Bootcamp-2026 cohort created with Phase 0 still open
+
+2026-10-30: Nicole asked to create a new cohort ("Bootcamp-2026", 10 real students) to
+share the app. Flagged explicitly before building anything: the Phase 0 gate above is
+still open — lawyer question on COPPA consent sufficiency unanswered, Anthropic outreach
+answer pending, no internal compliance doc, no published public-facing compliance
+statement, and re-consent calls only ever covered the original 4 families, not this
+larger cohort.
+
+**Nicole's decision, stated directly: proceed anyway, with full awareness of the gap.**
+Her own mitigations, in progress in parallel, not blocking this build:
+- Consent requests to all 10 families going out the morning of 2026-10-31.
+- Asked for a front-of-app statement (built same session, see below) disclosing
+  supervised AI, that logging in constitutes agreement to interact with it, and the
+  no-identifying-information rule — a UI-level disclosure, not a substitute for the real
+  parental consent process she's running separately, and not a substitute for the lawyer
+  question or the public compliance statement Anthropic's own policy still requires.
+
+This is recorded here, not silently proceeded past, consistent with how every other
+material decision in this project has been logged.
+
+---
+
 ## Two defaults proposed above, not yet confirmed by Nicole
 1. Safety-escalation notifications go by **email** to instructor + coordinator (M7).
 2. Consent-gate lives as a plain **boolean on `teams`**, set by admin after the external

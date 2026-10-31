@@ -4,6 +4,11 @@
 <div class="card">
     <h1>AIXUS Youth Assistant</h1>
     <p class="disclosure">This is Claude, an AI, not a person. Your teacher can read what you write here.</p>
+</div>
+
+{% include "_consent_notice.html" %}
+
+<div class="card">
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
     <form method="post" action="/login">
         <label>Team code

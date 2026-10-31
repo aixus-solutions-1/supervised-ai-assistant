@@ -188,6 +188,34 @@ main .card:nth-of-type(n+5) { animation-delay: 0.18s; }
     font-weight: 600;
 }
 
+/* A briefing, not an alert — important enough to read before logging in, but not
+   styled like something has gone wrong. */
+.consent-notice {
+    border-left: 3px solid var(--accent-2);
+}
+
+.consent-notice h2 {
+    margin-top: 0;
+}
+
+.consent-notice ul {
+    margin: 0;
+    padding-left: 1.2rem;
+    color: var(--text-muted);
+}
+
+.consent-notice li {
+    margin-bottom: 0.4rem;
+}
+
+.consent-notice li:last-child {
+    margin-bottom: 0;
+}
+
+.consent-notice strong {
+    color: var(--text);
+}
+
 form label {
     display: block;
     margin-bottom: 0.9rem;
