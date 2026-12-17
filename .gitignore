@@ -6,7 +6,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Env / secrets — see COCKPIT-REVIEW.md for why these are named explicitly
+# Env / secrets — see the internal cockpit review for why these are named explicitly
 .env
 .env.*
 !.env.example

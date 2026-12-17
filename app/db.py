@@ -1,5 +1,5 @@
 """Connection pools and tenant-context helpers — Python port of the cockpit's
-api/_lib/db.ts pattern (see COCKPIT-REVIEW.md §4), split across two restricted runtime
+api/_lib/db.ts pattern (see the internal cockpit review), split across two restricted runtime
 roles instead of one:
 
 - app_user: the team-facing chat surface. Every query runs inside tenant_connection(),

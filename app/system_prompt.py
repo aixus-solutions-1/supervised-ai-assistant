@@ -1,5 +1,5 @@
 """The system prompt — server-side only, never sent to the client, same discipline as the
-cockpit's api/_lib/actions.ts (COCKPIT-REVIEW.md §2). This is a starting point, not a
+cockpit's api/_lib/actions.ts (the internal cockpit review). This is a starting point, not a
 finished curriculum artifact — Nicole owns the pedagogy; this just encodes the safety and
 scope boundaries that have to hold regardless of wording.
 

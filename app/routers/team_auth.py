@@ -1,6 +1,6 @@
 """Team code + PIN login — the student-facing auth domain. One generic failure message
 regardless of which part was wrong (bad code vs. bad PIN vs. inactive vs. consent not yet
-confirmed), matching the cockpit's magic-link hygiene (COCKPIT-REVIEW.md §2).
+confirmed), matching the cockpit's magic-link hygiene (the internal cockpit review).
 """
 
 from __future__ import annotations

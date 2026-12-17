@@ -1,5 +1,5 @@
 """Migration runner — Python port of the cockpit's scripts/migrate.mjs pattern
-(see COCKPIT-REVIEW.md §2). Run as the owner role (DATABASE_URL).
+(see the internal cockpit review). Run as the owner role (DATABASE_URL).
 
 Creates the two restricted runtime roles (app_user, app_admin) *before* applying schema
 migrations — 0002/0003's `CREATE POLICY ... TO app_user/app_admin` statements require

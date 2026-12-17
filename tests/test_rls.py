@@ -1,5 +1,5 @@
 """RLS isolation test — Python port of the cockpit's scripts/test-rls.mjs
-(see COCKPIT-REVIEW.md §2, §4).
+(see the internal cockpit review).
 
 Connects as app_user, never the owner, and proves one team cannot read another team's
 rows even when asked for by exact ID. Deliberately does NOT import app/db.py's

@@ -1,5 +1,5 @@
 -- Conversation content — the actual sensitive data. Two-key RLS (cohort_id AND team_id),
--- not the single-key tenant-only pattern — see COCKPIT-REVIEW.md §4: one team must not be
+-- not the single-key tenant-only pattern — see the internal cockpit review: one team must not be
 -- able to read another team's rows even within the same cohort. cohort_id/team_id are
 -- denormalized onto both tables (not just joined from conversations) because RLS policies
 -- need the key columns on the row itself to evaluate cheaply and simply.

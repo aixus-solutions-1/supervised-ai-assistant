@@ -297,7 +297,7 @@ parsing has not been exercised against the real API — only against fake client
 - [x] Transcript view (`GET /admin/review/{conversation_id}`): full message history
       including coaching tips shown and moderation flags, and **every view writes a row to
       `instructor_access_log`** in the same request — this is a privileged cross-team read
-      and is logged as one, per COCKPIT-REVIEW.md §4's access-logging pattern.
+      and is logged as one, per the internal cockpit review's access-logging pattern.
 - [x] Safety-escalation inbox (`GET /admin/escalations`), separate from routine transcript
       browsing — unacknowledged escalations sort first, each links straight to its full
       transcript. Dashboard shows an unacknowledged count so it's visible without a click.

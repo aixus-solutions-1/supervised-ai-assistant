@@ -342,7 +342,7 @@ async def review_transcript(
         ).fetchall()
 
         # Every transcript view is logged — this access is a privileged cross-team read,
-        # not a routine one, per the access-logging pattern in COCKPIT-REVIEW.md §4.
+        # not a routine one, per the access-logging pattern in the internal cockpit review.
         await conn.execute(
             "INSERT INTO instructor_access_log (admin_id, conversation_id) VALUES (%s, %s)",
             (admin.admin_id, conversation_id),
